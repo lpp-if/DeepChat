@@ -21,8 +21,17 @@ class SettingsStore(context: Context) {
             return init.toMutableList()
         }
         val type = object : TypeToken<MutableList<ProviderConfig>>() {}.type
-        return runCatching { gson.fromJson<MutableList<ProviderConfig>>(json, type) }
-            .getOrDefault(Presets.all(defaultKey).toMutableList())
+        val stored = runCatching { gson.fromJson<MutableList<ProviderConfig>>(json, type) }
+            .getOrDefault(mutableListOf())
+        if (stored.isEmpty()) return Presets.all(defaultKey).toMutableList()
+        // 迁移：老版本存档里没有后来新增的预设（如"本地模型"），补到末尾。
+        // 只追加、不动老条目和顺序，selectedIndex 存的是下标，乱动会指错人。
+        val missing = Presets.all(defaultKey).filter { p -> stored.none { it.id == p.id } }
+        if (missing.isNotEmpty()) {
+            stored.addAll(missing)
+            save(stored)
+        }
+        return stored
     }
 
     fun save(list: List<ProviderConfig>) {

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 9 起默认禁止 http 明文流量（防中间人窃听）。
+  本地 Ollama 走 http://127.0.0.1 —— 数据不出手机（adb 隧道直达电脑），
+  只对回环地址放行明文，公网 API 仍然强制 https。
+-->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

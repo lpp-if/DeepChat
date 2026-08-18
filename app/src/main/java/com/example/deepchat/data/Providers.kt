@@ -48,10 +48,24 @@ object Presets {
         model = "",
     )
 
+    /**
+     * 阶段二·第一站：连电脑上跑的 Ollama，模型在电脑、界面在手机。
+     * 127.0.0.1 是手机自己的回环地址——adb reverse 把它转发到电脑的 11434 端口。
+     * Ollama 不校验 Key，但 App 的"没配 Key 就提醒"逻辑要求非空，所以填个占位值。
+     */
+    val LOCAL_OLLAMA = ProviderConfig(
+        id = "local_ollama",
+        label = "本地模型（电脑 Ollama）",
+        baseUrl = "http://127.0.0.1:11434/v1/",
+        model = "qwen2.5:1.5b",
+        apiKey = "local",
+    )
+
     fun all(defaultDeepSeekKey: String): List<ProviderConfig> = listOf(
         DEEPSEEK.copy(apiKey = defaultDeepSeekKey),
         GLM,
         MIMO,
         CUSTOM,
+        LOCAL_OLLAMA,
     )
 }
