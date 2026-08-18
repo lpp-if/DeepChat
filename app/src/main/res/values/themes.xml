@@ -1,0 +1,4 @@
+<resources>
+    <!-- Compose 应用只需要一个极简的主题：无标题栏即可，颜色全部由 Compose 里的 MaterialTheme 接管 -->
+    <style name="Theme.DeepChat" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>

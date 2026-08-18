@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 白色聊天气泡，画在自适应图标的中心可视区内 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,32 C41.2,32 31,40.5 31,51 C31,58 36,64 43.2,67.4 L41.5,74.8 C41.2,76 42.5,77 43.6,76.3 L53.1,70.6 C53.4,70.6 53.7,70.6 54,70.6 C66.8,70.6 77,62.1 77,51.6 C77,41.1 66.8,32 54,32 Z" />
+</vector>

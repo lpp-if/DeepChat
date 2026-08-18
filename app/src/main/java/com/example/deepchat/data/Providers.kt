@@ -1,0 +1,57 @@
+package com.example.deepchat.data
+
+/**
+ * 一个"供应商档案"：连哪家 API、用什么模型、拿什么钥匙。
+ * 阶段一升级版：App 不再绑死 DeepSeek，任何 OpenAI 兼容平台都能接。
+ *
+ * @param id      稳定标识（存偏好用，改名不影响）
+ * @param label   显示名
+ * @param baseUrl 形如 "https://api.deepseek.com/"，末尾带不带 / 都行，代码会归一
+ * @param model   模型名，形如 "deepseek-chat" / "glm-4-flash" / "mimo-2.5-pro"
+ * @param apiKey  sk- 开头的密钥，只存在本机 SharedPreferences，不上传
+ */
+data class ProviderConfig(
+    val id: String,
+    val label: String,
+    val baseUrl: String,
+    val model: String,
+    val apiKey: String = "",
+)
+
+/**
+ * 预置供应商清单——三家都是 OpenAI 兼容格式，SSE 解析层完全复用。
+ * 新增一家 = 在这里加一行，界面上自动出现。
+ */
+object Presets {
+    val DEEPSEEK = ProviderConfig(
+        id = "deepseek",
+        label = "DeepSeek",
+        baseUrl = "https://api.deepseek.com/",
+        model = "deepseek-chat",
+    )
+    val GLM = ProviderConfig(
+        id = "glm",
+        label = "智谱 GLM",
+        baseUrl = "https://open.bigmodel.cn/api/paas/v4/",
+        model = "glm-4-flash",   // flash 档便宜/有免费额度，具体以平台价格页为准
+    )
+    val MIMO = ProviderConfig(
+        id = "mimo",
+        label = "小米 MiMo",
+        baseUrl = "https://api.xiaomimimo.com/v1/",
+        model = "mimo-2.5-pro",  // 以 mimo.mi.com 控制台可选模型为准
+    )
+    val CUSTOM = ProviderConfig(
+        id = "custom",
+        label = "自定义（OpenAI 兼容）",
+        baseUrl = "",
+        model = "",
+    )
+
+    fun all(defaultDeepSeekKey: String): List<ProviderConfig> = listOf(
+        DEEPSEEK.copy(apiKey = defaultDeepSeekKey),
+        GLM,
+        MIMO,
+        CUSTOM,
+    )
+}

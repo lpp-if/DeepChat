@@ -1,0 +1,11 @@
+*.iml
+.gradle/
+# local.properties 存着 API Key 和本机 SDK 路径，绝不能进 Git
+/local.properties
+/.idea
+.DS_Store
+/build
+/app/build
+/captures
+.externalNativeBuild
+.cxx
