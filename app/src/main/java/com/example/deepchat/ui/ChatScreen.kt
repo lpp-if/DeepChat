@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -26,10 +27,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledIconButton
@@ -62,7 +67,7 @@ import com.example.deepchat.data.Role
 
 /** 入口：主题 + 状态分发（没配 Key 显示引导页，配好了进聊天） */
 @Composable
-fun ChatApp(vm: ChatViewModel = viewModel()) {
+fun ChatApp(vm: ChatViewModel = viewModel(), lastCrash: String? = null) {
     MaterialTheme(
         colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
     ) {
@@ -71,17 +76,59 @@ fun ChatApp(vm: ChatViewModel = viewModel()) {
         ChatScreen(
             state,
             onSend = vm::send,
+            onStop = vm::stop,
+            onClearChat = vm::clearChat,
             onDismissError = vm::dismissError,
             onSelectProvider = vm::selectProvider,
             onUpdateProvider = vm::updateProvider,
         )
+        lastCrash?.let { CrashDialog(it) }
     }
+}
+
+/** 上次崩溃报告：完整堆栈可滚动查看，一键复制或分享出去喂 AI */
+@Composable
+private fun CrashDialog(stackTrace: String) {
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    AlertDialog(
+        onDismissRequest = {},
+        title = { Text("上次运行时崩溃了") },
+        text = {
+            Text(
+                stackTrace,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState()),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                clipboard.setText(androidx.compose.ui.text.AnnotatedString(stackTrace))
+            }) { Text("复制") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = {
+                    val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(android.content.Intent.EXTRA_TEXT, stackTrace)
+                    }
+                    context.startActivity(android.content.Intent.createChooser(intent, "分享崩溃日志"))
+                }) { Text("分享") }
+                TextButton(onClick = {}) { Text("知道了") }
+            }
+        },
+    )
 }
 
 @Composable
 private fun ChatScreen(
     state: ChatUiState,
     onSend: (String) -> Unit,
+    onStop: () -> Unit,
+    onClearChat: () -> Unit,
     onDismissError: () -> Unit,
     onSelectProvider: (Int) -> Unit,
     onUpdateProvider: (Int, com.example.deepchat.data.ProviderConfig) -> Unit,
@@ -109,6 +156,12 @@ private fun ChatScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = onClearChat) {
+                        Icon(
+                            androidx.compose.material.icons.Icons.Default.Delete,
+                            contentDescription = "清空对话",
+                        )
+                    }
                     IconButton(onClick = { showSettings = true }) {
                         Icon(
                             androidx.compose.material.icons.Icons.Default.Settings,
@@ -124,7 +177,7 @@ private fun ChatScreen(
                 if (!state.ready) {
                     InfoBanner("「${state.providerLabel}」未配置 Key，点右上角 ⚙ 去填写")
                 }
-                InputBar(enabled = true, onSend = onSend)
+                InputBar(isStreaming = state.isLoading, onSend = onSend, onStop = onStop)
             }
         },
     ) { padding ->
@@ -251,13 +304,20 @@ private fun MessageBubble(message: ChatMessage) {
                 bottomStart = if (isUser) 16.dp else 4.dp,
             ),
         ) {
-            Text(
-                text = message.text,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                color = if (isUser) MaterialTheme.colorScheme.onPrimary
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyLarge,
-            )
+            if (isUser) {
+                Text(
+                    text = message.text,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+            } else {
+                // AI 回复走 Markdown 渲染：代码块、粗体、列表像样地展示
+                MarkdownText(
+                    text = message.text,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                )
+            }
         }
     }
 }
@@ -291,9 +351,9 @@ private fun ThinkingRow() {
     }
 }
 
-/** 底部输入栏：输入框 + 发送按钮 */
+/** 底部输入栏：输入框 + 发送/停止按钮（流式进行中自动变成红色停止键） */
 @Composable
-private fun InputBar(enabled: Boolean, onSend: (String) -> Unit) {
+private fun InputBar(isStreaming: Boolean, onSend: (String) -> Unit, onStop: () -> Unit) {
     var text by remember { mutableStateOf("") }
     Surface(tonalElevation = 3.dp) {
         Row(
@@ -312,15 +372,28 @@ private fun InputBar(enabled: Boolean, onSend: (String) -> Unit) {
                 shape = RoundedCornerShape(24.dp),
             )
             Spacer(Modifier.width(8.dp))
-            FilledIconButton(
-                onClick = {
-                    onSend(text)
-                    text = ""
-                },
-                enabled = enabled && text.isNotBlank(),
-                modifier = Modifier.size(56.dp),
-            ) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "发送")
+            if (isStreaming) {
+                FilledIconButton(
+                    onClick = onStop,
+                    modifier = Modifier.size(56.dp),
+                ) {
+                    Icon(
+                        androidx.compose.material.icons.Icons.Default.Close,
+                        contentDescription = "停止",
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                }
+            } else {
+                FilledIconButton(
+                    onClick = {
+                        onSend(text)
+                        text = ""
+                    },
+                    enabled = text.isNotBlank(),
+                    modifier = Modifier.size(56.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "发送")
+                }
             }
         }
     }

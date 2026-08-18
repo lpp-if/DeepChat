@@ -10,8 +10,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val lastCrash = DeepChatApp.takeLastCrash(this)   // 崩溃报告读走即删，只弹一次
         setContent {
-            ChatApp()
+            ChatApp(lastCrash = lastCrash)
         }
     }
 }

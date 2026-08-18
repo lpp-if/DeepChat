@@ -14,6 +14,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import retrofit2.HttpException
@@ -42,6 +46,7 @@ data class ChatUiState(
 class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private val store = SettingsStore(app)
+    private val messagesStore = com.example.deepchat.data.MessagesStore(app)
     private var providers = store.load(BuildConfig.DEEPSEEK_API_KEY)
     private var repo = ChatRepository(current())
 
@@ -53,12 +58,48 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             providerLabel = current().label,
             providers = providers,
             selectedIndex = store.selectedIndex,
-            messages = listOf(welcome()),
+            messages = emptyList(),   // 启动先空屏，历史由 init 异步加载（DataStore 读取很快）
         )
     )
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
     private var nextId = 1L
+
+    /** 当前流式任务的工作句柄：停止按钮的原理就是"取消这个 Job" */
+    private var streamJob: kotlinx.coroutines.Job? = null
+
+    /** 停止生成：协程被取消后，流式读取会立刻中断，已生成的半截回复保留 */
+    fun stop() {
+        streamJob?.cancel()
+        streamJob = null
+    }
+
+    /** 清空对话：把内存和 DataStore 里的记录一起清掉，回到欢迎语 */
+    fun clearChat() {
+        streamJob?.cancel()
+        streamJob = null
+        viewModelScope.launch { messagesStore.clear() }
+        _uiState.update { it.copy(messages = listOf(welcome()), errorHint = null) }
+    }
+
+    init {
+        // 装货：启动时读一次历史；有历史就恢复（id 续号），没有才发欢迎语
+        viewModelScope.launch {
+            val saved = messagesStore.messages.first()
+            if (saved.isNotEmpty()) {
+                nextId = saved.maxOf { it.id } + 1
+                _uiState.update { it.copy(messages = saved) }
+            } else {
+                _uiState.update { it.copy(messages = listOf(welcome())) }
+            }
+        }
+        // 落盘：消息列表一变就保存；collectLatest 让高频变更不排队写盘（旧的保存被新的取消）
+        viewModelScope.launch {
+            uiState.map { it.messages }.distinctUntilChanged().collectLatest { list ->
+                if (list.isNotEmpty()) messagesStore.save(list)
+            }
+        }
+    }
 
     private fun welcome() =
         ChatMessage(
@@ -114,7 +155,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(messages = it.messages + userMsg, isLoading = true, errorHint = null)
         }
 
-        viewModelScope.launch {
+        streamJob = viewModelScope.launch {
             var assistantId = -1L
             try {
                 // 只带最近 20 条历史，避免请求体越来越大、越来越贵

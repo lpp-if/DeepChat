@@ -68,4 +68,7 @@ dependencies {
     implementation("com.squareup.retrofit2:retrofit:2.11.0")
     implementation("com.squareup.retrofit2:converter-gson:2.11.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // 本地存储：DataStore 存聊天记录（Kotlin 官方推荐，替代 SharedPreferences 存结构化数据）
+    implementation("androidx.datastore:datastore-preferences:1.1.1")
 }
