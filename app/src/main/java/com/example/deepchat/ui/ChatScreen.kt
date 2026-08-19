@@ -8,6 +8,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,15 +33,21 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -50,34 +57,44 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.deepchat.data.ChatMessage
+import com.example.deepchat.data.ChatSession
 import com.example.deepchat.data.Role
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-/** 入口：主题 + 状态分发（没配 Key 显示引导页，配好了进聊天） */
+/** 入口：主题 + 状态分发 */
 @Composable
 fun ChatApp(vm: ChatViewModel = viewModel(), lastCrash: String? = null) {
     MaterialTheme(
         colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
     ) {
         val state by vm.uiState.collectAsStateWithLifecycle()
-        // 不再用引导页挡死界面：没配 Key 也进聊天，发消息时才提示去哪补
         ChatScreen(
             state,
             onSend = vm::send,
             onStop = vm::stop,
-            onClearChat = vm::clearChat,
+            onNewSession = vm::newSession,
+            onSwitchSession = vm::switchSession,
+            onDeleteSession = vm::deleteSession,
             onDismissError = vm::dismissError,
             onSelectProvider = vm::selectProvider,
             onUpdateProvider = vm::updateProvider,
@@ -128,12 +145,16 @@ private fun ChatScreen(
     state: ChatUiState,
     onSend: (String) -> Unit,
     onStop: () -> Unit,
-    onClearChat: () -> Unit,
+    onNewSession: () -> Unit,
+    onSwitchSession: (Long) -> Unit,
+    onDeleteSession: (Long) -> Unit,
     onDismissError: () -> Unit,
     onSelectProvider: (Int) -> Unit,
     onUpdateProvider: (Int, com.example.deepchat.data.ProviderConfig) -> Unit,
 ) {
     val listState = rememberLazyListState()
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
     val lastText = state.messages.lastOrNull()?.text
     var showSettings by remember { mutableStateOf(false) }
 
@@ -142,59 +163,76 @@ private fun ChatScreen(
         if (state.messages.isNotEmpty()) listState.scrollToItem(state.messages.size - 1)
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("DeepChat")
-                        Text(
-                            state.providerLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
-                        )
-                    }
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            SessionDrawer(
+                state = state,
+                onNewSession = {
+                    onNewSession()
+                    scope.launch { drawerState.close() }
                 },
-                actions = {
-                    IconButton(onClick = onClearChat) {
-                        Icon(
-                            androidx.compose.material.icons.Icons.Default.Delete,
-                            contentDescription = "清空对话",
-                        )
-                    }
-                    IconButton(onClick = { showSettings = true }) {
-                        Icon(
-                            androidx.compose.material.icons.Icons.Default.Settings,
-                            contentDescription = "设置",
-                        )
-                    }
+                onSwitch = {
+                    onSwitchSession(it)
+                    scope.launch { drawerState.close() }
                 },
+                onDelete = onDeleteSession,
             )
         },
-        bottomBar = {
-            Column(Modifier.imePadding()) {
-                state.errorHint?.let { ErrorBanner(it, onDismissError) }
-                if (!state.ready) {
-                    InfoBanner("「${state.providerLabel}」未配置 Key，点右上角 ⚙ 去填写")
+    ) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text("DeepChat")
+                            Text(
+                                state.providerLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.outline,
+                            )
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                            Icon(Icons.Filled.Menu, contentDescription = "会话列表")
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = { showSettings = true }) {
+                            Icon(
+                                androidx.compose.material.icons.Icons.Default.Settings,
+                                contentDescription = "设置",
+                            )
+                        }
+                    },
+                )
+            },
+            bottomBar = {
+                Column(Modifier.imePadding()) {
+                    state.errorHint?.let { ErrorBanner(it, onDismissError) }
+                    if (!state.ready) {
+                        InfoBanner("「${state.providerLabel}」未配置 Key，点右上角 ⚙ 去填写")
+                    }
+                    InputBar(isStreaming = state.isLoading, onSend = onSend, onStop = onStop)
                 }
-                InputBar(isStreaming = state.isLoading, onSend = onSend, onStop = onStop)
-            }
-        },
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            state = listState,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(state.messages, key = { it.id }) { message ->
-                MessageBubble(message)
-            }
-            // 已发出但第一个字还没到：显示"正在思考"
-            if (state.isLoading && state.messages.lastOrNull()?.role == Role.USER) {
-                item(key = "thinking") { ThinkingRow() }
+            },
+        ) { padding ->
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                state = listState,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(state.messages, key = { it.id }) { message ->
+                    MessageBubble(message)
+                }
+                // 已发出但第一个字还没到：显示"正在思考"
+                if (state.isLoading && state.messages.lastOrNull()?.role == Role.USER) {
+                    item(key = "thinking") { ThinkingRow() }
+                }
             }
         }
     }
@@ -208,6 +246,99 @@ private fun ChatScreen(
         )
     }
 }
+
+/** 侧滑会话栏：新建按钮 + 会话清单（当前的高亮，右侧可删除） */
+@Composable
+private fun SessionDrawer(
+    state: ChatUiState,
+    onNewSession: () -> Unit,
+    onSwitch: (Long) -> Unit,
+    onDelete: (Long) -> Unit,
+) {
+    ModalDrawerSheet(
+        drawerShape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp),
+    ) {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
+            Text("DeepChat", style = MaterialTheme.typography.titleLarge)
+            Text(
+                state.providerLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.outline,
+            )
+        }
+        FilledTonalButton(
+            onClick = onNewSession,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+        ) {
+            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("新建会话")
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(bottom = 12.dp),
+        ) {
+            items(state.sessions, key = { it.id }) { session ->
+                SessionRow(
+                    session = session,
+                    active = session.id == state.currentSessionId,
+                    onClick = { onSwitch(session.id) },
+                    onDelete = { onDelete(session.id) },
+                )
+            }
+        }
+    }
+}
+
+/** 单个会话条目：标题 + 时间，点击切换，右侧删除 */
+@Composable
+private fun SessionRow(
+    session: ChatSession,
+    active: Boolean,
+    onClick: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp)
+            .background(
+                if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                RoundedCornerShape(12.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 2.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                session.title.ifEmpty { "新会话" },
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                if (session.updatedAt > 0) formatTime(session.updatedAt) else "更早",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.outline,
+            )
+        }
+        IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+            Icon(
+                androidx.compose.material.icons.Icons.Default.Delete,
+                contentDescription = "删除会话",
+                tint = MaterialTheme.colorScheme.outline,
+                modifier = Modifier.size(17.dp),
+            )
+        }
+    }
+}
+
+private fun formatTime(epochMs: Long): String =
+    SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(epochMs))
 
 /**
  * 供应商设置对话框：上面选"用哪家"，下面编辑"这家怎么连"。

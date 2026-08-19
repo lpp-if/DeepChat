@@ -12,6 +12,17 @@ data class ChatMessage(
 
 enum class Role { USER, ASSISTANT }
 
+/**
+ * 一个会话：标题自动取首条用户消息前 20 字。
+ * updatedAt 用于会话栏排序（最近用的排前面）；空会话（没发过消息）不落盘。
+ */
+data class ChatSession(
+    val id: Long,
+    val title: String,
+    val messages: List<ChatMessage> = emptyList(),
+    val updatedAt: Long = 0L,
+)
+
 /* ---------- 以下是发给 DeepSeek 的 JSON 结构（DTO：Data Transfer Object） ---------- */
 
 /** 请求体里的单条 message */

@@ -8,18 +8,19 @@ import com.example.deepchat.BuildConfig
 import com.example.deepchat.data.ChatEngine
 import com.example.deepchat.data.ChatMessage
 import com.example.deepchat.data.ChatRepository
+import com.example.deepchat.data.ChatSession
 import com.example.deepchat.data.LlamaEngine
 import com.example.deepchat.data.Presets
 import com.example.deepchat.data.ProviderConfig
 import com.example.deepchat.data.Role
 import com.example.deepchat.data.SettingsStore
+import com.example.deepchat.data.SessionsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -33,7 +34,7 @@ import java.net.UnknownHostException
 private const val TAG = "DeepChat"
 
 /**
- * 界面需要的全部状态：供应商档案、消息列表、是否在等回复、错误提示。
+ * 界面需要的全部状态：供应商档案、会话列表、当前会话消息、错误提示。
  * 界面只读这份状态、只发用户动作，逻辑全部留在 ViewModel——"单向数据流"。
  */
 data class ChatUiState(
@@ -41,6 +42,9 @@ data class ChatUiState(
     val providerLabel: String = "",
     val providers: List<ProviderConfig> = emptyList(),
     val selectedIndex: Int = 0,
+    /** 会话栏显示的清单：当前会话排最前，其余按最近使用倒序 */
+    val sessions: List<ChatSession> = emptyList(),
+    val currentSessionId: Long = 0L,
     val messages: List<ChatMessage> = emptyList(),
     val isLoading: Boolean = false,
     val errorHint: String? = null,
@@ -49,7 +53,7 @@ data class ChatUiState(
 class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private val store = SettingsStore(app)
-    private val messagesStore = com.example.deepchat.data.MessagesStore(app)
+    private val sessionsStore = SessionsStore(app)
     private var providers = store.load(BuildConfig.DEEPSEEK_API_KEY)
 
     /** 供应商 → 引擎：云端走 Retrofit，手机内嵌走 llama.cpp。槽位换实现，其余零改动 */
@@ -58,7 +62,8 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private var repo: ChatEngine = buildEngine(current())
 
-    private fun current(): ProviderConfig = providers[store.selectedIndex.coerceIn(0, providers.size - 1)]
+    private fun current(): ProviderConfig =
+        providers[store.selectedIndex.coerceIn(0, providers.size - 1)]
 
     private val _uiState = MutableStateFlow(
         ChatUiState(
@@ -66,47 +71,141 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
             providerLabel = current().label,
             providers = providers,
             selectedIndex = store.selectedIndex,
-            messages = emptyList(),   // 启动先空屏，历史由 init 异步加载（DataStore 读取很快）
         )
     )
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
     private var nextId = 1L
+    private var nextSessionId = 1L
 
-    /** 当前流式任务的工作句柄：停止按钮的原理就是"取消这个 Job" */
+    /** 全部已落盘的会话（内存镜像）。当前会话如果还没发过消息，只存在于 UI 状态里 */
+    private var sessions = mutableListOf<ChatSession>()
+    private var currentSessionId = 0L
+
+    /** 当前流式任务的工作句柄：停止按钮/切换会话的原理都是"取消这个 Job" */
     private var streamJob: kotlinx.coroutines.Job? = null
 
-    /** 停止生成：协程被取消后，流式读取会立刻中断，已生成的半截回复保留 */
     fun stop() {
         streamJob?.cancel()
         streamJob = null
     }
 
-    /** 清空对话：把内存和 DataStore 里的记录一起清掉，回到欢迎语 */
-    fun clearChat() {
+    /** 新建会话：切到一张白纸。空会话不落盘——不发消息就换走，它自然消失 */
+    fun newSession() {
         streamJob?.cancel()
         streamJob = null
-        viewModelScope.launch { messagesStore.clear() }
-        _uiState.update { it.copy(messages = listOf(welcome()), errorHint = null) }
+        currentSessionId = nextSessionId++
+        _uiState.update {
+            it.copy(
+                sessions = displaySessions(),
+                currentSessionId = currentSessionId,
+                messages = listOf(welcome()),
+                isLoading = false,
+                errorHint = null,
+            )
+        }
+    }
+
+    /** 切换会话：正在生成的任务取消，半截回复已随消息列表保存 */
+    fun switchSession(id: Long) {
+        if (id == currentSessionId) return
+        val target = sessions.firstOrNull { it.id == id } ?: return
+        streamJob?.cancel()
+        streamJob = null
+        currentSessionId = id
+        _uiState.update {
+            it.copy(
+                sessions = displaySessions(),
+                currentSessionId = id,
+                messages = target.messages.ifEmpty { listOf(welcome()) },
+                isLoading = false,
+                errorHint = null,
+            )
+        }
+    }
+
+    /** 删除会话：删的是当前会话时，跳到最近使用的另一个；一个不剩就开新白纸 */
+    fun deleteSession(id: Long) {
+        val wasCurrent = id == currentSessionId
+        sessions.removeAll { it.id == id }
+        viewModelScope.launch { sessionsStore.save(sessions) }
+
+        if (wasCurrent) {
+            val latest = sessions.maxByOrNull { it.updatedAt }
+            streamJob?.cancel()
+            streamJob = null
+            if (latest == null) {
+                newSession()
+            } else {
+                currentSessionId = latest.id
+                _uiState.update {
+                    it.copy(
+                        sessions = displaySessions(),
+                        currentSessionId = latest.id,
+                        messages = latest.messages.ifEmpty { listOf(welcome()) },
+                        isLoading = false,
+                        errorHint = null,
+                    )
+                }
+            }
+        } else {
+            _uiState.update { it.copy(sessions = displaySessions()) }
+        }
     }
 
     init {
-        // 装货：启动时读一次历史；有历史就恢复（id 续号），没有才发欢迎语
+        // 装货：启动读会话档（旧版单会话记录自动迁移），恢复到最近使用的会话
         viewModelScope.launch {
-            val saved = messagesStore.messages.first()
-            if (saved.isNotEmpty()) {
-                nextId = saved.maxOf { it.id } + 1
-                _uiState.update { it.copy(messages = saved) }
-            } else {
-                _uiState.update { it.copy(messages = listOf(welcome())) }
+            sessions = sessionsStore.loadOrMigrate().toMutableList()
+            nextId = (sessions.flatMap { it.messages }.maxOfOrNull { it.id } ?: 0L) + 1
+            nextSessionId = (sessions.maxOfOrNull { it.id } ?: 0L) + 1
+            val current = sessions.maxByOrNull { it.updatedAt }
+            currentSessionId = current?.id ?: nextSessionId++
+            _uiState.update {
+                it.copy(
+                    sessions = displaySessions(),
+                    currentSessionId = currentSessionId,
+                    messages = current?.messages?.ifEmpty { listOf(welcome()) }
+                        ?: listOf(welcome()),
+                )
             }
         }
-        // 落盘：消息列表一变就保存；collectLatest 让高频变更不排队写盘（旧的保存被新的取消）
+        // 落盘：当前会话的消息一变就保存整个会话列表；collectLatest 让高频变更不排队写盘
         viewModelScope.launch {
-            uiState.map { it.messages }.distinctUntilChanged().collectLatest { list ->
-                if (list.isNotEmpty()) messagesStore.save(list)
-            }
+            uiState.map { it.currentSessionId to it.messages }
+                .distinctUntilChanged()
+                .collectLatest { (sid, msgs) ->
+                    val hasUser = msgs.any { it.role == Role.USER }
+                    if (!hasUser) return@collectLatest   // 空会话不落盘
+                    persistCurrent(sid, msgs)
+                }
         }
+    }
+
+    private suspend fun persistCurrent(sid: Long, msgs: List<ChatMessage>) {
+        val now = System.currentTimeMillis()
+        val title = msgs.first { it.role == Role.USER }
+            .text.replace('\n', ' ').take(20)
+        val existed = sessions.any { it.id == sid }
+        sessions = sessions.map { s ->
+            if (s.id == sid) s.copy(
+                title = if (s.title == "新会话") title else s.title,
+                messages = msgs.takeLast(200),        // 单会话封顶 200 条，防无限膨胀
+                updatedAt = now,
+            ) else s
+        }.toMutableList()
+        if (!existed) sessions.add(ChatSession(sid, title, msgs.takeLast(200), now))
+        sessionsStore.save(sessions.sortedByDescending { it.updatedAt }.takeLast(50))
+        _uiState.update { it.copy(sessions = displaySessions()) }
+    }
+
+    /** 会话栏排序：当前会话置顶，其余按最近使用倒序 */
+    private fun displaySessions(): List<ChatSession> {
+        val current = sessions.firstOrNull { it.id == currentSessionId }
+            ?: ChatSession(currentSessionId, "新会话")
+        return listOf(current) + sessions
+            .filter { it.id != currentSessionId }
+            .sortedByDescending { it.updatedAt }
     }
 
     private fun welcome() = ChatMessage(nextId++, Role.ASSISTANT, when {
@@ -168,7 +267,7 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
         streamJob = viewModelScope.launch {
             var assistantId = -1L
             try {
-                // 只带最近 20 条历史，避免请求体越来越大、越来越贵
+                // 只带当前会话最近 20 条历史，避免请求体越来越大、越来越贵
                 repo.streamChat(_uiState.value.messages.takeLast(20)).collect { piece ->
                     _uiState.update { s ->
                         if (assistantId == -1L) {
