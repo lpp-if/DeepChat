@@ -5,8 +5,11 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.deepchat.BuildConfig
+import com.example.deepchat.data.ChatEngine
 import com.example.deepchat.data.ChatMessage
 import com.example.deepchat.data.ChatRepository
+import com.example.deepchat.data.LlamaEngine
+import com.example.deepchat.data.Presets
 import com.example.deepchat.data.ProviderConfig
 import com.example.deepchat.data.Role
 import com.example.deepchat.data.SettingsStore
@@ -43,12 +46,17 @@ data class ChatUiState(
     val errorHint: String? = null,
 )
 
-class ChatViewModel(app: Application) : AndroidViewModel(app) {
+class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private val store = SettingsStore(app)
     private val messagesStore = com.example.deepchat.data.MessagesStore(app)
     private var providers = store.load(BuildConfig.DEEPSEEK_API_KEY)
-    private var repo = ChatRepository(current())
+
+    /** 供应商 → 引擎：云端走 Retrofit，手机内嵌走 llama.cpp。槽位换实现，其余零改动 */
+    private fun buildEngine(cfg: ProviderConfig): ChatEngine =
+        if (cfg.id == Presets.LOCAL_ONDEVICE.id) LlamaEngine(app) else ChatRepository(cfg)
+
+    private var repo: ChatEngine = buildEngine(current())
 
     private fun current(): ProviderConfig = providers[store.selectedIndex.coerceIn(0, providers.size - 1)]
 
@@ -101,12 +109,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun welcome() =
-        ChatMessage(
-            nextId++, Role.ASSISTANT,
-            if (repo.ready) "你好，我是 ${current().label} 上的助手，随便聊点什么吧。"
-            else "你好！当前供应商「${current().label}」还没填 API Key——点右上角 ⚙ 设置，填好保存就能聊了。",
-        )
+    private fun welcome() = ChatMessage(nextId++, Role.ASSISTANT, when {
+        current().id == Presets.LOCAL_ONDEVICE.id && !repo.ready ->
+            "本地模式已选中，但模型文件还没就位：把 ${LlamaEngine.MODEL_NAME}\n推到 ${app.getExternalFilesDir(null)}\n（电脑端：adb push <模型文件> 该目录）"
+        current().id == Presets.LOCAL_ONDEVICE.id ->
+            "你好，我是跑在你手机里的 Qwen2.5-1.5B——飞行模式也拦不住我。"
+        repo.ready -> "你好，我是 ${current().label} 上的助手，随便聊点什么吧。"
+        else -> "你好！当前供应商「${current().label}」还没填 API Key——点右上角 ⚙ 设置，填好保存就能聊了。"
+    })
 
     /** 设置页保存：更新某家供应商的档案（key/model/baseUrl）并落盘 */
     fun updateProvider(index: Int, config: ProviderConfig) {
@@ -123,7 +133,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun rebuildIfNeeded(changed: Int) {
         if (changed == _uiState.value.selectedIndex) {
-            repo = ChatRepository(current())
+            repo = buildEngine(current())
             _uiState.update {
                 it.copy(
                     ready = repo.ready,

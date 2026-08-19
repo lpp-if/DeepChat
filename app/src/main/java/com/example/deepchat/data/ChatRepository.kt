@@ -16,14 +16,14 @@ import java.util.concurrent.TimeUnit
 private const val TAG = "DeepChat"
 
 /**
- * 聊天仓库：对外只暴露一个 streamChat()，界面层完全不需要知道 HTTP 细节。
- * 升级版：不再绑死 DeepSeek——构造时传入 ProviderConfig，
- * DeepSeek / GLM / MiMo / 任何 OpenAI 兼容平台都走同一条 SSE 流水线。
+ * 云端聊天仓库：对外只暴露一个 streamChat()，界面层完全不需要知道 HTTP 细节。
+ * 实现 ChatEngine 接口——和本地引擎（LlamaEngine）可互换，ViewModel 不感知差别。
+ * 任何 OpenAI 兼容平台（DeepSeek / GLM / MiMo / Ollama）都走同一条 SSE 流水线。
  */
-class ChatRepository(private val config: ProviderConfig) {
+class ChatRepository(private val config: ProviderConfig) : ChatEngine {
 
-    /** Key 没配置时不发请求，由界面显示引导页 */
-    val ready: Boolean = config.apiKey.isNotBlank()
+    /** Key 没配置时不发请求，由界面在"要发消息的那一刻"提示 */
+    override val ready: Boolean = config.apiKey.isNotBlank()
 
     private val gson = com.google.gson.Gson()
 
@@ -47,7 +47,7 @@ class ChatRepository(private val config: ProviderConfig) {
      * 把最近的历史发过去，流式地吐出模型新增的文字片段。
      * 断网 / 超时 / Key 失效等异常会原样抛出，由调用方（ViewModel）统一翻译成提示。
      */
-    fun streamChat(history: List<ChatMessage>): Flow<String> = flow {
+    override fun streamChat(history: List<ChatMessage>): Flow<String> = flow {
         Log.d(TAG, "请求 ${config.label} (${config.model})，携带历史 ${history.size} 条")
         val request = ChatRequest(
             model = config.model,

@@ -61,11 +61,24 @@ object Presets {
         apiKey = "local",
     )
 
+    /**
+     * 阶段二·终点站：llama.cpp 在手机里直接推理，飞行模式可用。
+     * baseUrl 不走网络仅占位；模型文件由 adb push 放进 App 外部目录（见 LlamaEngine）。
+     */
+    val LOCAL_ONDEVICE = ProviderConfig(
+        id = "local_ondevice",
+        label = "本地模型（手机内嵌·离线）",
+        baseUrl = "local",
+        model = "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+        apiKey = "local",
+    )
+
     fun all(defaultDeepSeekKey: String): List<ProviderConfig> = listOf(
         DEEPSEEK.copy(apiKey = defaultDeepSeekKey),
         GLM,
         MIMO,
         CUSTOM,
         LOCAL_OLLAMA,
+        LOCAL_ONDEVICE,
     )
 }
