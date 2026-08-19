@@ -485,7 +485,8 @@ private fun ThinkingRow() {
 /** 底部输入栏：输入框 + 发送/停止按钮（流式进行中自动变成红色停止键） */
 @Composable
 private fun InputBar(isStreaming: Boolean, onSend: (String) -> Unit, onStop: () -> Unit) {
-    var text by remember { mutableStateOf("") }
+    // rememberSaveable 而非 remember：旋转屏幕/进程重建后，打了一半的字不丢
+    var text by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     Surface(tonalElevation = 3.dp) {
         Row(
             modifier = Modifier

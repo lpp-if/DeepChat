@@ -54,7 +54,10 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private val store = SettingsStore(app)
     private val sessionsStore = SessionsStore(app)
-    private var providers = store.load(BuildConfig.DEEPSEEK_API_KEY)
+
+    // 占位值：真实档案在 init 里异步读（DataStore 读取是挂起函数，构造器里等不了）
+    private var providers = Presets.all(BuildConfig.DEEPSEEK_API_KEY).toMutableList()
+    private var selected = 0
 
     /** 供应商 → 引擎：云端走 Retrofit，手机内嵌走 llama.cpp。槽位换实现，其余零改动 */
     private fun buildEngine(cfg: ProviderConfig): ChatEngine =
@@ -63,14 +66,14 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
     private var repo: ChatEngine = buildEngine(current())
 
     private fun current(): ProviderConfig =
-        providers[store.selectedIndex.coerceIn(0, providers.size - 1)]
+        providers[selected.coerceIn(0, providers.size - 1)]
 
     private val _uiState = MutableStateFlow(
         ChatUiState(
             ready = repo.ready,
             providerLabel = current().label,
             providers = providers,
-            selectedIndex = store.selectedIndex,
+            selectedIndex = selected,
         )
     )
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
@@ -154,8 +157,12 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     init {
-        // 装货：启动读会话档（旧版单会话记录自动迁移），恢复到最近使用的会话
+        // 装货：设置（供应商+选中项）先读、会话后读——欢迎语依赖当前供应商，顺序不能反
         viewModelScope.launch {
+            providers = store.load(BuildConfig.DEEPSEEK_API_KEY)
+            selected = store.selectedIndex().coerceIn(0, providers.size - 1)
+            repo = buildEngine(current())
+
             sessions = sessionsStore.loadOrMigrate().toMutableList()
             nextId = (sessions.flatMap { it.messages }.maxOfOrNull { it.id } ?: 0L) + 1
             nextSessionId = (sessions.maxOfOrNull { it.id } ?: 0L) + 1
@@ -163,6 +170,10 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
             currentSessionId = current?.id ?: nextSessionId++
             _uiState.update {
                 it.copy(
+                    ready = repo.ready,
+                    providerLabel = current().label,
+                    providers = providers.toList(),
+                    selectedIndex = selected,
                     sessions = displaySessions(),
                     currentSessionId = currentSessionId,
                     messages = current?.messages?.ifEmpty { listOf(welcome()) }
@@ -220,13 +231,14 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
     /** 设置页保存：更新某家供应商的档案（key/model/baseUrl）并落盘 */
     fun updateProvider(index: Int, config: ProviderConfig) {
         providers[index] = config
-        store.save(providers)
+        viewModelScope.launch { store.save(providers) }
         rebuildIfNeeded(index)
     }
 
-    /** 设置页切换当前供应商：下一条消息就走新家 */
+    /** 设置页切换当前供应商：下一条消息就走新家（先改内存立即生效，落盘异步） */
     fun selectProvider(index: Int) {
-        store.selectedIndex = index
+        selected = index
+        viewModelScope.launch { store.setSelected(index) }
         rebuildIfNeeded(index)
     }
 
