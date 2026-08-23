@@ -15,6 +15,9 @@ import com.example.deepchat.data.ProviderConfig
 import com.example.deepchat.data.Role
 import com.example.deepchat.data.SettingsStore
 import com.example.deepchat.data.SessionsStore
+import com.example.deepchat.data.StreamEvent
+import com.example.deepchat.data.ToolExecutor
+import com.example.deepchat.data.ToolRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,6 +35,9 @@ import java.net.UnknownHostException
 
 /** 和 ChatRepository 用同一个标签，一条命令过滤全 App 日志 */
 private const val TAG = "DeepChat"
+
+/** Agent 循环安全阀：工具调用轮数上限，防小模型陷入"调工具-调工具"死循环 */
+private const val MAX_TOOL_ROUNDS = 5
 
 /**
  * 界面需要的全部状态：供应商档案、会话列表、当前会话消息、错误提示。
@@ -258,7 +264,7 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 用户点发送：先把用户消息上屏，再流式接收回复 */
+    /** 用户点发送：先把用户消息上屏，再进入"生成 → 调工具 → 回喂 → 再生成"的 Agent 循环 */
     fun send(text: String) {
         val content = text.trim()
         if (content.isEmpty() || _uiState.value.isLoading) return
@@ -277,25 +283,58 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
         }
 
         streamJob = viewModelScope.launch {
-            var assistantId = -1L
+            var anyReply = false
             try {
-                // 只带当前会话最近 20 条历史，避免请求体越来越大、越来越贵
-                repo.streamChat(_uiState.value.messages.takeLast(20)).collect { piece ->
-                    _uiState.update { s ->
-                        if (assistantId == -1L) {
-                            // 第一个字到了：新建 AI 气泡
-                            val m = ChatMessage(nextId++, Role.ASSISTANT, piece)
-                            assistantId = m.id
-                            s.copy(messages = s.messages + m)
-                        } else {
-                            // 后续的字：往同一个气泡里追加
-                            s.copy(messages = s.messages.map {
-                                if (it.id == assistantId) it.copy(text = it.text + piece) else it
-                            })
+                // Agent 循环：模型要么直接回答（结束），要么请求调工具（执行后回喂再来一轮）
+                var round = 0
+                while (true) {
+                    round++
+                    if (round > MAX_TOOL_ROUNDS) {
+                        _uiState.update { it.copy(errorHint = "工具调用超过 $MAX_TOOL_ROUNDS 轮，已强制停止（模型可能陷入循环）") }
+                        break
+                    }
+                    var assistantId = -1L
+                    val toolCalls = mutableListOf<StreamEvent.ToolCall>()
+                    // 只带当前会话最近 20 条历史（含 TOOL 记录），避免请求体越来越大
+                    repo.streamChat(_uiState.value.messages.takeLast(20), ToolRegistry.specs).collect { ev ->
+                        when (ev) {
+                            is StreamEvent.Token -> {
+                                anyReply = true
+                                _uiState.update { s ->
+                                    if (assistantId == -1L) {
+                                        // 第一个字到了：新建 AI 气泡
+                                        val m = ChatMessage(nextId++, Role.ASSISTANT, ev.text)
+                                        assistantId = m.id
+                                        s.copy(messages = s.messages + m)
+                                    } else {
+                                        // 后续的字：往同一个气泡里追加
+                                        s.copy(messages = s.messages.map {
+                                            if (it.id == assistantId) it.copy(text = it.text + ev.text) else it
+                                        })
+                                    }
+                                }
+                            }
+                            is StreamEvent.ToolCall -> toolCalls += ev
                         }
                     }
+                    if (toolCalls.isEmpty()) break   // 纯文字回答：循环结束
+                    // 后厨开火：逐条执行，结果作为 TOOL 消息上屏并进历史（下一轮模型看得到）
+                    for (tc in toolCalls) {
+                        val result = ToolExecutor.execute(app, tc.name, tc.arguments)
+                        _uiState.update { s ->
+                            s.copy(messages = s.messages + ChatMessage(
+                                id = nextId++,
+                                role = Role.TOOL,
+                                text = "",
+                                toolName = tc.name,
+                                toolArgs = tc.arguments,
+                                toolResult = result,
+                            ))
+                        }
+                    }
+                    // 继续下一轮：模型看到工具结果，生成最终确认
                 }
-                if (assistantId == -1L) error("模型没有返回任何内容")
+                if (!anyReply) error("模型没有返回任何内容")
             } catch (e: CancellationException) {
                 throw e   // 取消不是错误，原样上抛，不能吞
             } catch (e: Exception) {

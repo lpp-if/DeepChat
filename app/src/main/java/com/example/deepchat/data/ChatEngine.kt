@@ -12,6 +12,12 @@ interface ChatEngine {
     /** 是否具备发消息的条件（云端=配了 Key；本地=模型文件就位） */
     val ready: Boolean
 
-    /** 流式输出模型新增的文字片段，异常原样抛给调用方翻译 */
-    fun streamChat(history: List<ChatMessage>): Flow<String>
+    /**
+     * 流式输出事件流：普通文字片段（Token）或一条完整的工具调用请求（ToolCall）。
+     * tools 非空时模型具备"点菜"能力；异常原样抛给调用方翻译。
+     */
+    fun streamChat(
+        history: List<ChatMessage>,
+        tools: List<ApiTool> = emptyList(),
+    ): Flow<StreamEvent>
 }

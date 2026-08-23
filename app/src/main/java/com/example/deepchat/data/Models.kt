@@ -8,9 +8,13 @@ data class ChatMessage(
     val id: Long,
     val role: Role,
     val text: String,
+    /** TOOL 角色专用：一次工具调用的三要素（调了谁、参数 JSON、结果） */
+    val toolName: String? = null,
+    val toolArgs: String? = null,
+    val toolResult: String? = null,
 )
 
-enum class Role { USER, ASSISTANT }
+enum class Role { USER, ASSISTANT, TOOL }
 
 /**
  * 一个会话：标题自动取首条用户消息前 20 字。
@@ -25,10 +29,14 @@ data class ChatSession(
 
 /* ---------- 以下是发给 DeepSeek 的 JSON 结构（DTO：Data Transfer Object） ---------- */
 
-/** 请求体里的单条 message */
+/** 请求体里的单条 message（role: user / assistant / system / tool） */
 data class ApiMessage(
-    val role: String,      // "user" 或 "assistant"
-    val content: String,
+    val role: String,
+    val content: String? = null,
+    /** assistant 发起工具调用时的载体（OpenAI 协议） */
+    val tool_calls: List<ApiToolCall>? = null,
+    /** role == "tool" 时对应的调用 id，让服务器知道这条结果回答的是哪次调用 */
+    val tool_call_id: String? = null,
 )
 
 /** POST /chat/completions 的请求体（OpenAI 兼容格式，各家通用） */
@@ -36,6 +44,8 @@ data class ChatRequest(
     val model: String,
     val messages: List<ApiMessage>,
     val stream: Boolean = true,   // true = 流式返回，打字机效果的关键开关
+    val tools: List<ApiTool>? = null,   // 阶段三：工具说明书，带上它模型才会"点菜"
+    val tool_choice: String? = null,    // "auto" = 模型自己决定调不调
 )
 
 /**
@@ -48,9 +58,23 @@ data class ChatChunk(
 ) {
     data class Choice(
         val delta: Delta?,
+        val finish_reason: String? = null,   // "stop" / "tool_calls" / "length"
     )
 
     data class Delta(
         val content: String?,
+        /** 工具调用分片：id/name 只在第一片出现，arguments 切成多片陆续到达 */
+        val tool_calls: List<ToolCallDelta>? = null,
+    )
+
+    data class ToolCallDelta(
+        val index: Int? = null,
+        val id: String? = null,
+        val function: FunctionDelta? = null,
+    )
+
+    data class FunctionDelta(
+        val name: String? = null,
+        val arguments: String? = null,
     )
 }

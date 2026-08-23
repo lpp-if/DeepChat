@@ -15,6 +15,12 @@ import java.util.concurrent.TimeUnit
 /** 统一日志标签：电脑上 adb logcat -s DeepChat 一条命令就能只看本 App 的日志 */
 private const val TAG = "DeepChat"
 
+/** 带工具时的系统人设：把"必须动手、别光说"讲清楚，各家大模型都更稳 */
+private const val AGENT_SYSTEM_PROMPT =
+    "你是手机上的 AI 助手 DeepChat。你可以调用提供的工具直接在手机上执行操作。" +
+        "用户请求设闹钟、读写文件等操作时，必须调用对应工具而不是只口头描述；" +
+        "工具结果返回后，用一句简短的中文向用户确认。"
+
 /**
  * 云端聊天仓库：对外只暴露一个 streamChat()，界面层完全不需要知道 HTTP 细节。
  * 实现 ChatEngine 接口——和本地引擎（LlamaEngine）可互换，ViewModel 不感知差别。
@@ -44,23 +50,27 @@ class ChatRepository(private val config: ProviderConfig) : ChatEngine {
         if (url.endsWith("/")) url else "$url/"
 
     /**
-     * 把最近的历史发过去，流式地吐出模型新增的文字片段。
+     * 流式返回事件：普通文字走 Token，模型决定调工具时走 ToolCall。
      * 断网 / 超时 / Key 失效等异常会原样抛出，由调用方（ViewModel）统一翻译成提示。
      */
-    override fun streamChat(history: List<ChatMessage>): Flow<String> = flow {
-        Log.d(TAG, "请求 ${config.label} (${config.model})，携带历史 ${history.size} 条")
+    override fun streamChat(
+        history: List<ChatMessage>,
+        tools: List<ApiTool>,
+    ): Flow<StreamEvent> = flow {
+        Log.d(TAG, "请求 ${config.label} (${config.model})，携带历史 ${history.size} 条，工具 ${tools.size} 个")
         val request = ChatRequest(
             model = config.model,
-            messages = history.map {
-                ApiMessage(
-                    role = if (it.role == Role.USER) "user" else "assistant",
-                    content = it.text,
-                )
-            }
+            messages = buildApiMessages(history, withTools = tools.isNotEmpty()),
+            tools = tools.ifEmpty { null },
+            tool_choice = if (tools.isEmpty()) null else "auto",
         )
 
         api.chatCompletions(request, "Bearer ${config.apiKey}").use { body ->
             val source = body.source()
+            // 工具调用分片按 index 累积：id/name 先到，arguments 切成多片陆续到
+            data class PendingCall(var id: String, var name: String, val args: StringBuilder)
+
+            val pending = LinkedHashMap<Int, PendingCall>()
             while (true) {
                 currentCoroutineContext().ensureActive()   // 协程被取消时立刻停下，不硬读
                 val line = source.readUtf8Line() ?: break  // 读到 null 说明服务器关流了
@@ -73,9 +83,49 @@ class ChatRepository(private val config: ProviderConfig) : ChatEngine {
                 }
                 val chunk = runCatching { gson.fromJson(payload, ChatChunk::class.java) }
                     .getOrNull() ?: continue               // 偶发异常行直接跳过，不崩
-                val piece = chunk.choices?.firstOrNull()?.delta?.content
-                if (!piece.isNullOrEmpty()) emit(piece)
+                val choice = chunk.choices?.firstOrNull() ?: continue
+                val delta = choice.delta ?: continue
+                delta.content?.let { if (it.isNotEmpty()) emit(StreamEvent.Token(it)) }
+                delta.tool_calls?.forEach { tc ->
+                    val idx = tc.index ?: 0
+                    val p = pending.getOrPut(idx) { PendingCall(tc.id ?: "call_$idx", "", StringBuilder()) }
+                    tc.id?.let { p.id = it }
+                    tc.function?.name?.let { p.name += it }
+                    tc.function?.arguments?.let { p.args.append(it) }
+                }
+            }
+            // 分片收齐后再统一放行（顺序上工具调用总在文字之后，不抢跑）
+            pending.values.forEach { p ->
+                Log.d(TAG, "模型请求调用工具：${p.name}(${p.args})")
+                emit(StreamEvent.ToolCall(p.name, p.args.toString()))
             }
         }
     }.flowOn(Dispatchers.IO)
+
+    /**
+     * 聊天记录 → API 消息。TOOL 角色的本地消息要展开成 OpenAI 协议的两条：
+     * assistant(tool_calls) + tool(结果)，下一轮模型才能"看到"自己调过什么、结果如何。
+     */
+    private fun buildApiMessages(history: List<ChatMessage>, withTools: Boolean): List<ApiMessage> {
+        val out = mutableListOf<ApiMessage>()
+        if (withTools) out += ApiMessage(role = "system", content = AGENT_SYSTEM_PROMPT)
+        for (m in history) {
+            when (m.role) {
+                Role.USER -> out += ApiMessage(role = "user", content = m.text)
+                Role.ASSISTANT -> out += ApiMessage(role = "assistant", content = m.text)
+                Role.TOOL -> {
+                    val callId = "call_${m.id}"
+                    out += ApiMessage(
+                        role = "assistant",
+                        tool_calls = listOf(ApiToolCall(
+                            id = callId,
+                            function = ApiToolCallFunction(m.toolName ?: "", m.toolArgs ?: "{}"),
+                        )),
+                    )
+                    out += ApiMessage(role = "tool", content = m.toolResult ?: "", tool_call_id = callId)
+                }
+            }
+        }
+        return out
+    }
 }

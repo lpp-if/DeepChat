@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Settings
@@ -420,6 +421,11 @@ private fun SettingsDialog(
 /** 单条消息气泡：用户靠右主色，AI 靠左灰底 */
 @Composable
 private fun MessageBubble(message: ChatMessage) {
+    // 工具调用记录不是对话，渲染成紧凑的系统事件条
+    if (message.role == Role.TOOL) {
+        ToolEventRow(message)
+        return
+    }
     val isUser = message.role == Role.USER
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -449,6 +455,35 @@ private fun MessageBubble(message: ChatMessage) {
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 )
             }
+        }
+    }
+}
+
+/** 工具调用事件条：名字(参数) → 结果，一行看懂 AI 干了什么 */
+@Composable
+private fun ToolEventRow(message: ChatMessage) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            Icon(
+                Icons.Default.Build,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.secondary,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "${message.toolName} ${message.toolArgs.orEmpty()} → ${message.toolResult.orEmpty()}",
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
