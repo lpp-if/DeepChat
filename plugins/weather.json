@@ -1,0 +1,16 @@
+{
+  "id": "weather_query",
+  "description": "查询一个地点的实时天气（气温、风速、天气代码）。调用时给出纬度 latitude 和经度 longitude，知名城市自己换算坐标（北京 39.9/116.4，上海 31.2/121.5）。",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "latitude": {"type": "number", "description": "纬度，例如 39.9"},
+      "longitude": {"type": "number", "description": "经度，例如 116.4"}
+    },
+    "required": ["latitude", "longitude"]
+  },
+  "url": "https://api.open-meteo.com/v1/forecast",
+  "method": "GET",
+  "extraParams": {"current_weather": "true"},
+  "readOnly": true
+}

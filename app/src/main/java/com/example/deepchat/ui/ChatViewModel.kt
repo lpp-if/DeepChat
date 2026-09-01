@@ -4,6 +4,7 @@ import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.deepchat.data.ApiTool
 import com.example.deepchat.data.ChatEngine
 import com.example.deepchat.data.ChatMessage
 import com.example.deepchat.data.ChatRepository
@@ -11,6 +12,8 @@ import com.example.deepchat.data.ChatSession
 import com.example.deepchat.data.LlamaBridge
 import com.example.deepchat.data.LlamaEngine
 import com.example.deepchat.data.ContextUsage
+import com.example.deepchat.data.PluginManifest
+import com.example.deepchat.data.PluginRegistry
 import com.example.deepchat.data.Presets
 import com.example.deepchat.data.ProviderConfig
 import com.example.deepchat.data.Role
@@ -21,6 +24,7 @@ import com.example.deepchat.data.ToolExecutor
 import com.example.deepchat.data.ToolRegistry
 import com.example.deepchat.data.TokenUsage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,7 +34,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import retrofit2.HttpException
+import java.io.File
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
@@ -119,6 +125,10 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
     /** 审批挂起点：弹窗按钮通过 approveTool() 往这里放行/拒绝 */
     private var approvalChannel: kotlinx.coroutines.channels.Channel<Boolean>? = null
 
+    /** 插件清单与说明书：启动时扫 plugins/ 目录读一次，进程内冻结（前缀稳定 → 缓存才命中） */
+    private var pluginManifests: List<PluginManifest> = emptyList()
+    private var pluginTools: List<ApiTool> = emptyList()
+
     fun stop() {
         streamJob?.cancel()
         streamJob = null
@@ -200,6 +210,17 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
             providers = store.load()
             selected = store.selectedIndex().coerceIn(0, providers.size - 1)
             repo = buildEngine(current())
+
+            // 万物皆插件：扫外部私有目录 plugins/*.json（adb push 即装，重启生效）。
+            // 坏清单在 PluginRegistry 里跳过，这里兜底防意外——插件是外部输入，不能带崩主程序
+            runCatching {
+                val dir = File(app.getExternalFilesDir(null), "plugins")
+                pluginManifests = PluginRegistry.load(dir)
+                pluginTools = PluginRegistry.toApiTools(pluginManifests)
+                if (pluginManifests.isNotEmpty()) {
+                    Log.d(TAG, "插件加载：${pluginManifests.size} 个（${pluginManifests.joinToString { it.id!! }}）")
+                }
+            }
 
             sessions = sessionsStore.loadOrMigrate().toMutableList()
             nextId = (sessions.flatMap { it.messages }.maxOfOrNull { it.id } ?: 0L) + 1
@@ -356,7 +377,8 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
                     val roundStart = System.currentTimeMillis()
 
                     // 纯对话模式（盾牌关闭）不带工具说明书：模型不会收到点菜能力
-                    val tools = if (_uiState.value.agentMode) ToolRegistry.specs else emptyList()
+                    // 万物皆插件：内置说明书 + plugins/ 目录里的清单，模型分不出谁是插件
+                    val tools = if (_uiState.value.agentMode) ToolRegistry.specs + pluginTools else emptyList()
                     // 历史按 token 预算取而不是"最近 N 条"：预算内一条不丢，请求前缀稳定，
                     // DeepSeek 的提示词缓存才命中（滑动窗口每轮丢消息=每轮全价重算）。本地 4K 窗口预算收紧
                     val cfg = current()
@@ -428,7 +450,9 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
                     _uiState.update { it.copy(statusText = null) }
                     var planApproved = false
                     for (tc in toolCalls) {
-                        val mutating = tc.name != "read_file"
+                        // 插件清单可以自证只读（readOnly: true）——confirm 档免审批，等同内置 read_file
+                        val mutating = tc.name != "read_file" &&
+                            PluginRegistry.find(pluginManifests, tc.name)?.readOnly != true
                         val needAsk = when (_uiState.value.permMode) {
                             "confirm" -> mutating
                             "plan" -> !planApproved
@@ -465,7 +489,14 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
                         _uiState.update { s -> s.copy(statusText = "正在调用 ${tc.name}") }
                         val t0 = System.currentTimeMillis()
                         val result = try {
-                            ToolExecutor.execute(app, tc.name, tc.arguments)
+                            // 工具执行整体挪 IO 线程：插件要发真 HTTP，主线程联网直接
+                            // NetworkOnMainThreadException；内置的文件读写大点也会卡主线程
+                            withContext(Dispatchers.IO) {
+                                // 先查插件（HTTP 执行器，复用进程级 OkHttp），查不到落内置四件套
+                                val plugin = PluginRegistry.find(pluginManifests, tc.name)
+                                if (plugin != null) PluginRegistry.execute(ChatRepository.sharedOkHttp, plugin, tc.arguments)
+                                else ToolExecutor.execute(app, tc.name, tc.arguments)
+                            }
                         } catch (e: Exception) {
                             "执行失败：${e.message ?: e.javaClass.simpleName}"
                         }
