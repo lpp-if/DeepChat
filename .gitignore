@@ -12,3 +12,9 @@
 
 # llama.cpp 源码（67MB，不入库）：获取方式见 cpp/README.md
 app/src/main/cpp/llama.cpp/
+
+# DSH 前端参考材料（本地私有，不入库）
+/dsh-ui-reference/
+
+# SDD 工作区（技能的临时账本，git 忽略）
+/.superpowers/
