@@ -1469,6 +1469,8 @@ private fun InputCard(
                         expanded = modelMenu,
                         onDismissRequest = { modelMenu = false },
                         containerColor = MaterialTheme.colorScheme.surface,
+                        // 不限高的话六组内容会撑到快满屏；压到约 1/3 屏，超出滚动（M3 菜单自带滚动）
+                        modifier = Modifier.heightIn(max = 320.dp),
                     ) {
                         providers.forEachIndexed { idx, p ->
                             // 分组头：供应商名一行（DSH 的 DeepSeek / xiaomi-token-plan-cn 分节样式）
