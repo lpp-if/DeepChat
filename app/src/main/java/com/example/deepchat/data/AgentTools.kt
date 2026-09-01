@@ -21,10 +21,19 @@ import java.io.File
  * 权限安全设计：文件工具被锁死在 App 沙盒的 agent/ 子目录里，模型碰不到外面。
  */
 
-/** 流式输出的事件：要么是一段文字，要么是一条完整的工具调用请求 */
+/** 流式输出的事件：一段文字、一段思考、一条完整的工具调用请求，或一轮结束时的用量账单 */
 sealed class StreamEvent {
+    /** 可见正文的一个片段（打字机） */
     data class Token(val text: String) : StreamEvent()
+
+    /** 思考过程的一个片段（云：reasoning_content；本地：<think> 标签内容） */
+    data class Thinking(val text: String) : StreamEvent()
+
+    /** 模型决定调用一个工具（name + 参数 JSON），一轮流里可能有多条 */
     data class ToolCall(val name: String, val arguments: String) : StreamEvent()
+
+    /** 一轮流结束时的 token 用量（云端有、本地引擎不发这条） */
+    data class RoundStats(val usage: TokenUsage?) : StreamEvent()
 }
 
 /* ---------- 发给 API 的工具 schema（OpenAI 格式，DeepSeek/GLM/Ollama 通用） ---------- */

@@ -12,6 +12,25 @@ data class ChatMessage(
     val toolName: String? = null,
     val toolArgs: String? = null,
     val toolResult: String? = null,
+    /** ASSISTANT 专用：思考过程原文（reasoning_content / <think> 标签内容） */
+    val thinking: String? = null,
+    /** TOOL=工具执行耗时；ASSISTANT=这一轮 LLM 总耗时。轨迹页的时间线全靠它 */
+    val durationMs: Long? = null,
+    /** ASSISTANT 专用：首 token 延迟（发出请求到吐出第一个字） */
+    val firstTokenMs: Long? = null,
+    /** ASSISTANT 专用：本轮 token 用量（云上有、本地无） */
+    val usage: TokenUsage? = null,
+    /** TOOL 专用：执行失败标记（轨迹页标红用） */
+    val isError: Boolean = false,
+    /** 消息产生时刻（epoch ms）。0 = 老数据没存过，界面就不显示时间 */
+    val createdAt: Long = 0L,
+)
+
+/** 一次回复的 token 账本（存储/界面用，字段名和 API 的 snake_case 解耦） */
+data class TokenUsage(
+    val inputTokens: Int = 0,
+    val outputTokens: Int = 0,
+    val thinkingTokens: Int = 0,
 )
 
 enum class Role { USER, ASSISTANT, TOOL }
@@ -46,7 +65,14 @@ data class ChatRequest(
     val stream: Boolean = true,   // true = 流式返回，打字机效果的关键开关
     val tools: List<ApiTool>? = null,   // 阶段三：工具说明书，带上它模型才会"点菜"
     val tool_choice: String? = null,    // "auto" = 模型自己决定调不调
+    /** 思考开关（GLM/MiMo 认这个参数）：type = "enabled" / "disabled"。不传 = 跟随平台默认 */
+    val thinking: ThinkingConfig? = null,
+    /** 思考深度（OpenAI 风格参数，MiMo 接受）："high" = 最高档 */
+    val reasoning_effort: String? = null,
 )
+
+/** thinking.type 的载体（GLM 与 MiMo 开放平台同款格式，实测有效） */
+data class ThinkingConfig(val type: String)
 
 /**
  * 流式返回中的一个数据块。
@@ -55,6 +81,8 @@ data class ChatRequest(
  */
 data class ChatChunk(
     val choices: List<Choice>?,
+    /** 用量统计：DeepSeek/GLM 通常在最后一个分片携带（choices 为空的那个分片） */
+    val usage: ApiUsage?,
 ) {
     data class Choice(
         val delta: Delta?,
@@ -63,6 +91,8 @@ data class ChatChunk(
 
     data class Delta(
         val content: String?,
+        /** 思考过程增量（DeepSeek R1 / GLM 思考模型的 reasoning_content 字段） */
+        val reasoning_content: String? = null,
         /** 工具调用分片：id/name 只在第一片出现，arguments 切成多片陆续到达 */
         val tool_calls: List<ToolCallDelta>? = null,
     )
@@ -77,4 +107,13 @@ data class ChatChunk(
         val name: String? = null,
         val arguments: String? = null,
     )
+}
+
+/** API 返回的 usage 原始结构（snake_case 是 OpenAI 协议定的，改不了） */
+data class ApiUsage(
+    val prompt_tokens: Int? = null,
+    val completion_tokens: Int? = null,
+    val completion_tokens_details: CompletionDetails? = null,
+) {
+    data class CompletionDetails(val reasoning_tokens: Int? = null)
 }

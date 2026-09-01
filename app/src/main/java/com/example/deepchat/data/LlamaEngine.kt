@@ -42,8 +42,11 @@ class LlamaEngine(private val context: Context) : ChatEngine {
     /** 上一个 token 没解完的 UTF-8 尾巴（汉字被切成两半时的前半截） */
     private var pending = ByteArray(0)
 
-    /** 文本扫描缓冲：攒着还没判定是不是 <tool_call> 标记的文字 */
+    /** 文本扫描缓冲：攒着还没判定是不是标记（<think> / <tool_call>）的文字 */
     private var scanBuf = ""
+
+    /** 是否正处于 <think>…</think> 思考段里（R1 蒸馏模型会输出这对标签） */
+    private var inThink = false
 
     /** 本轮生成是否因识别到工具调用而主动停止 */
     private var stoppedByToolCall = false
@@ -56,6 +59,7 @@ class LlamaEngine(private val context: Context) : ChatEngine {
     ): Flow<StreamEvent> = callbackFlow {
         pending = ByteArray(0)      // 上一次被中途停掉的生成可能留了半个汉字，清掉
         scanBuf = ""
+        inThink = false
         stoppedByToolCall = false
 
         // 1) 加载（首次几秒，之后同款直接复用）
@@ -81,17 +85,40 @@ class LlamaEngine(private val context: Context) : ChatEngine {
     }.flowOn(Dispatchers.Default)
 
     /**
-     * 文本流状态机：放行"确定不是标记"的文字，识别到完整 <tool_call> 就发事件并停止。
+     * 文本流状态机（双模式）：
+     *   正常态 —— 放行正文，盯着 <think>（进思考态）和 <tool_call>（发事件并停机）
+     *   思考态 —— 放行思考片段（Thinking 事件），盯着 </think>（回正常态）
      * 标记可能被切成任意碎块到达（"<tool_" 和 "_call>" 分在两个 token 里），所以必须缓冲判定。
      * 挂在 ProducerScope 上是为了拿 trySend——只有 flow 作用域里才有这个发送通道。
      */
     private fun ProducerScope<StreamEvent>.onText(text: String): Boolean {
         scanBuf += text
         while (true) {
-            val open = scanBuf.indexOf(TOOL_OPEN)
-            if (open < 0) {
+            if (inThink) {
+                val close = scanBuf.indexOf(THINK_CLOSE)
+                if (close < 0) {
+                    // 结束标记还没到：放行确定安全的部分，末尾"疑似半个标记"扣住
+                    val hold = holdLen(scanBuf, listOf(THINK_CLOSE))
+                    val emitLen = scanBuf.length - hold
+                    if (emitLen > 0) {
+                        trySend(StreamEvent.Thinking(scanBuf.substring(0, emitLen)))
+                        scanBuf = scanBuf.substring(emitLen)
+                    }
+                    return true
+                }
+                if (close > 0) trySend(StreamEvent.Thinking(scanBuf.substring(0, close)))
+                scanBuf = scanBuf.substring(close + THINK_CLOSE.length)
+                inThink = false
+                continue
+            }
+
+            // 正常态：找最先出现的起始标记
+            val openThink = scanBuf.indexOf(THINK_OPEN)
+            val openTool = scanBuf.indexOf(TOOL_OPEN)
+            val first = listOf(openThink, openTool).filter { it >= 0 }.minOrNull()
+            if (first == null) {
                 // 没有起始标记：放行全部，但末尾"疑似半个标记"的部分扣住等下一个 token
-                val hold = tagSuffixLen(scanBuf)
+                val hold = holdLen(scanBuf, listOf(THINK_OPEN, TOOL_OPEN))
                 val emitLen = scanBuf.length - hold
                 if (emitLen > 0) {
                     trySend(StreamEvent.Token(scanBuf.substring(0, emitLen)))
@@ -100,14 +127,22 @@ class LlamaEngine(private val context: Context) : ChatEngine {
                 return true
             }
             // 起始标记前的正常文字先放行
-            if (open > 0) trySend(StreamEvent.Token(scanBuf.substring(0, open)))
-            val close = scanBuf.indexOf(TOOL_CLOSE, open + TOOL_OPEN.length)
+            if (first > 0) trySend(StreamEvent.Token(scanBuf.substring(0, first)))
+
+            if (scanBuf.startsWith(THINK_OPEN, first)) {
+                scanBuf = scanBuf.substring(first + THINK_OPEN.length)
+                inThink = true
+                continue
+            }
+
+            // <tool_call> 分支：等结束标记齐了再解析
+            val close = scanBuf.indexOf(TOOL_CLOSE, first + TOOL_OPEN.length)
             if (close < 0) {
                 // 结束标记还没到：从起始标记开始留在缓冲里等下半段
-                scanBuf = scanBuf.substring(open)
+                scanBuf = scanBuf.substring(first)
                 return true
             }
-            val json = scanBuf.substring(open + TOOL_OPEN.length, close).trim()
+            val json = scanBuf.substring(first + TOOL_OPEN.length, close).trim()
             scanBuf = scanBuf.substring(close + TOOL_CLOSE.length)
             val parsed = parseToolCall(json)
             if (parsed != null) {
@@ -121,19 +156,23 @@ class LlamaEngine(private val context: Context) : ChatEngine {
         }
     }
 
-    /** 结束标记永远没等到（生成到头了）：缓冲里剩什么放什么 */
+    /** 结束标记永远没等到（生成到头了）：缓冲里剩什么放什么（在思考段里就当思考放） */
     private fun ProducerScope<StreamEvent>.flushTail() {
         if (scanBuf.isNotEmpty()) {
-            trySend(StreamEvent.Token(scanBuf))
+            trySend(if (inThink) StreamEvent.Thinking(scanBuf) else StreamEvent.Token(scanBuf))
             scanBuf = ""
         }
     }
 
-    /** 末尾最多扣住这么长的"标记前缀"："<tool_call>" 总长 11 */
-    private fun tagSuffixLen(s: String): Int {
-        val max = minOf(s.length, TOOL_OPEN.length)
-        for (k in max downTo 1) {
-            if (s.endsWith(TOOL_OPEN.substring(0, k))) return k
+    /**
+     * 末尾最多扣住这么长的"标记前缀"：完整标记上面已经查过，
+     * 这里只处理被切碎的尾巴（如 "…</thi" 可能是 </think> 的前半截）。
+     */
+    private fun holdLen(s: String, tags: List<String>): Int {
+        val maxLen = tags.maxOf { it.length } - 1
+        for (k in minOf(s.length, maxLen) downTo 1) {
+            val suffix = s.substring(s.length - k)
+            if (tags.any { it.startsWith(suffix) }) return k
         }
         return 0
     }
@@ -203,6 +242,8 @@ class LlamaEngine(private val context: Context) : ChatEngine {
         private const val MIN_MODEL_BYTES = 100L * 1024 * 1024   // 少于 100MB 视为没推到位
         private const val TOOL_OPEN = "<tool_call>"
         private const val TOOL_CLOSE = "</tool_call>"
+        private const val THINK_OPEN = "<think>"
+        private const val THINK_CLOSE = "</think>"
 
         private object CancellationInterruption : RuntimeException("已停止") {
             // 停止按钮触发的中断不该进错误横幅

@@ -1,14 +1,16 @@
 package com.example.deepchat.data
 
 /**
- * 一个"供应商档案"：连哪家 API、用什么模型、拿什么钥匙。
+ * 供应商档案：连哪家 API、用什么模型、拿什么钥匙。
  * 阶段一升级版：App 不再绑死 DeepSeek，任何 OpenAI 兼容平台都能接。
  *
  * @param id      稳定标识（存偏好用，改名不影响）
  * @param label   显示名
  * @param baseUrl 形如 "https://api.deepseek.com/"，末尾带不带 / 都行，代码会归一
- * @param model   模型名，形如 "deepseek-chat" / "glm-4-flash" / "mimo-2.5-pro"
+ * @param model   模型名，形如 "deepseek-chat" / "glm-4-flash" / "mimo-v2.5-pro"
  * @param apiKey  sk- 开头的密钥，只存在本机 SharedPreferences，不上传
+ * @param thinkingMode 思考开关：null=跟随默认不传参；"on"=强制开；"off"=关。
+ *                     只对认 thinking.type 参数的平台有意义（GLM/MiMo 实测有效）
  */
 data class ProviderConfig(
     val id: String,
@@ -16,7 +18,17 @@ data class ProviderConfig(
     val baseUrl: String,
     val model: String,
     val apiKey: String = "",
-)
+    val thinkingMode: String? = null,
+) {
+    /** 归一后的思考档位（低/高/最高）。兼容旧值：on→high、off→low；null 跟随平台默认 */
+    val effectiveThinking: String?
+        get() = when (thinkingMode) {
+            "low", "high", "max" -> thinkingMode
+            "on" -> "high"
+            "off" -> "low"
+            else -> null
+        }
+}
 
 /**
  * 预置供应商清单——三家都是 OpenAI 兼容格式，SSE 解析层完全复用。
@@ -35,11 +47,16 @@ object Presets {
         baseUrl = "https://open.bigmodel.cn/api/paas/v4/",
         model = "glm-4-flash",   // flash 档便宜/有免费额度，具体以平台价格页为准
     )
+    /**
+     * 小米 MiMo 开放平台。模型名带 "v"（mimo-v2.5-pro，不是 mimo-2.5-pro，
+     * 写错会报 Unsupported model）。thinking.type 参数实测有效：
+     * 关思考能把 7.6s 的回复压到 1.7s。
+     */
     val MIMO = ProviderConfig(
         id = "mimo",
         label = "小米 MiMo",
-        baseUrl = "https://api.xiaomimimo.com/v1/",
-        model = "mimo-2.5-pro",  // 以 mimo.mi.com 控制台可选模型为准
+        baseUrl = "https://token-plan-cn.xiaomimimo.com/v1/",
+        model = "mimo-v2.5-pro",
     )
     val CUSTOM = ProviderConfig(
         id = "custom",

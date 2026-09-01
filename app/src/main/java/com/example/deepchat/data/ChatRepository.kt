@@ -63,6 +63,14 @@ class ChatRepository(private val config: ProviderConfig) : ChatEngine {
             messages = buildApiMessages(history, withTools = tools.isNotEmpty()),
             tools = tools.ifEmpty { null },
             tool_choice = if (tools.isEmpty()) null else "auto",
+            // 思考三档（DSH 的 低/高/最高）：低=关思考秒回；高=开思考；最高=开思考+拉满推理档。
+            // 只在用户明确选了档位时传参（GLM/MiMo 实测有效；乱发给别家可能被拒）
+            thinking = when (config.effectiveThinking) {
+                "low" -> ThinkingConfig("disabled")
+                "high", "max" -> ThinkingConfig("enabled")
+                else -> null
+            },
+            reasoning_effort = if (config.effectiveThinking == "max") "high" else null,
         )
 
         api.chatCompletions(request, "Bearer ${config.apiKey}").use { body ->
@@ -71,6 +79,7 @@ class ChatRepository(private val config: ProviderConfig) : ChatEngine {
             data class PendingCall(var id: String, var name: String, val args: StringBuilder)
 
             val pending = LinkedHashMap<Int, PendingCall>()
+            var usage: ApiUsage? = null
             while (true) {
                 currentCoroutineContext().ensureActive()   // 协程被取消时立刻停下，不硬读
                 val line = source.readUtf8Line() ?: break  // 读到 null 说明服务器关流了
@@ -83,8 +92,11 @@ class ChatRepository(private val config: ProviderConfig) : ChatEngine {
                 }
                 val chunk = runCatching { gson.fromJson(payload, ChatChunk::class.java) }
                     .getOrNull() ?: continue               // 偶发异常行直接跳过，不崩
+                // 用量在最后一片（choices 为空），必须先于 choices 判空取，否则永远丢
+                chunk.usage?.let { usage = it }
                 val choice = chunk.choices?.firstOrNull() ?: continue
                 val delta = choice.delta ?: continue
+                delta.reasoning_content?.let { if (it.isNotEmpty()) emit(StreamEvent.Thinking(it)) }
                 delta.content?.let { if (it.isNotEmpty()) emit(StreamEvent.Token(it)) }
                 delta.tool_calls?.forEach { tc ->
                     val idx = tc.index ?: 0
@@ -99,6 +111,14 @@ class ChatRepository(private val config: ProviderConfig) : ChatEngine {
                 Log.d(TAG, "模型请求调用工具：${p.name}(${p.args})")
                 emit(StreamEvent.ToolCall(p.name, p.args.toString()))
             }
+            // 一轮的 token 账单最后结：没拿到（部分平台不发）就发 null，界面按"未知"处理
+            emit(StreamEvent.RoundStats(usage?.let {
+                TokenUsage(
+                    inputTokens = it.prompt_tokens ?: 0,
+                    outputTokens = it.completion_tokens ?: 0,
+                    thinkingTokens = it.completion_tokens_details?.reasoning_tokens ?: 0,
+                )
+            }))
         }
     }.flowOn(Dispatchers.IO)
 

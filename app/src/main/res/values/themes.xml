@@ -1,4 +1,10 @@
 <resources>
-    <!-- Compose 应用只需要一个极简的主题：无标题栏即可，颜色全部由 Compose 里的 MaterialTheme 接管 -->
-    <style name="Theme.DeepChat" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- DeepChat 主题：透明系统栏 + 无 ActionBar，颜色完全由 Compose 接管 -->
+    <style name="Theme.DeepChat" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+    </style>
 </resources>
