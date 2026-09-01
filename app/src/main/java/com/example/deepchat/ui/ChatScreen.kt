@@ -297,6 +297,7 @@ private fun ChatScreen(
                     enabled = state.ready,
                     onOpenSettings = { showSettings = true },
                     onAgentMode = onSetAgentMode,
+                    onSelectProvider = onSelectProvider,
                     onThinkingMode = { mode ->
                         state.selectedIndex.takeIf { it in state.providers.indices }?.let { idx ->
                             onUpdateProvider(idx, state.providers[idx].copy(thinkingMode = mode))
@@ -1051,6 +1052,7 @@ private fun BottomArea(
     enabled: Boolean,
     onOpenSettings: () -> Unit,
     onAgentMode: (String) -> Unit,
+    onSelectProvider: (Int) -> Unit,
     onThinkingMode: (String?) -> Unit,
 ) {
     Column(
@@ -1089,6 +1091,9 @@ private fun BottomArea(
             isStreaming = state.isLoading,
             enabled = state.ready,
             modelLabel = provider?.model.orEmpty(),
+            providers = state.providers,
+            selectedIndex = state.selectedIndex,
+            onSelectProvider = onSelectProvider,
             permMode = state.permMode,
             onPermMode = onAgentMode,
             // 思考 chip 只对实测认 thinking.type 参数的平台显示（GLM/MiMo）
@@ -1307,6 +1312,9 @@ private fun InputCard(
     isStreaming: Boolean,
     enabled: Boolean,
     modelLabel: String,
+    providers: List<ProviderConfig>,
+    selectedIndex: Int,
+    onSelectProvider: (Int) -> Unit,
     permMode: String,
     onPermMode: (String) -> Unit,
     showThinking: Boolean,
@@ -1320,6 +1328,7 @@ private fun InputCard(
     var text by rememberSaveable { mutableStateOf("") }
     var permMenu by remember { mutableStateOf(false) }
     var thinkMenu by remember { mutableStateOf(false) }
+    var modelMenu by remember { mutableStateOf(false) }
     val agentMode = permMode
     // 思考档位归一（兼容旧值 on/off），标签走 DSH 的 低/高/最高
     val thinkingLevel = when (thinkingMode) {
@@ -1448,13 +1457,44 @@ private fun InputCard(
 
                 Spacer(modifier = Modifier.weight(1f))
 
-                // 模型名（点击换模型）
-                Text(
-                    (modelLabel.ifEmpty { "选择模型" }).take(20),
-                    fontSize = 12.sp,
-                    color = DshLabelTertiary,
-                    modifier = Modifier.clickable(onClick = onOpenSettings),
-                )
+                // 模型名（点开展开菜单：按供应商分组、勾选当前项，选中即切不进设置页）
+                Box {
+                    Text(
+                        (modelLabel.ifEmpty { "选择模型" }).take(20),
+                        fontSize = 12.sp,
+                        color = DshLabelTertiary,
+                        modifier = Modifier.clickable(onClick = { modelMenu = true }),
+                    )
+                    DropdownMenu(
+                        expanded = modelMenu,
+                        onDismissRequest = { modelMenu = false },
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ) {
+                        providers.forEachIndexed { idx, p ->
+                            // 分组头：供应商名一行（DSH 的 DeepSeek / xiaomi-token-plan-cn 分节样式）
+                            Text(
+                                p.label,
+                                fontSize = 11.sp,
+                                color = DshLabelTertiary,
+                                modifier = Modifier.padding(start = 14.dp, top = 8.dp, bottom = 2.dp),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(p.model.ifBlank { "（未配置模型）" }, fontSize = 14.sp) },
+                                trailingIcon = {
+                                    if (idx == selectedIndex) {
+                                        Icon(
+                                            Icons.Filled.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                },
+                                onClick = { onSelectProvider(idx); modelMenu = false },
+                            )
+                        }
+                    }
+                }
                 // 思考级别 chip（DSH 的脑图标 低/高/最高）
                 if (showThinking) {
                     Spacer(modifier = Modifier.width(6.dp))
