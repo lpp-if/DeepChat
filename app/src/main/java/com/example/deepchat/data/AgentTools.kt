@@ -115,10 +115,35 @@ object ToolRegistry {
             description = "获取手机当前的日期和时间。用户提到“现在/今天/明早/后天”等相对时间时，必须先调用它再推算。",
             parameters = ToolParametersSchema(),
         )),
+        ApiTool(function = ApiFunction(
+            name = "read_screen",
+            description = "读取手机当前屏幕上可见的界面元素（文字、按钮、列表项，标注了哪些可点）。操作手机前先调用它看清屏幕。",
+            parameters = ToolParametersSchema(),
+        )),
+        ApiTool(function = ApiFunction(
+            name = "tap_ui",
+            description = "点击当前屏幕上文字或内容描述为 text 的元素。只能点屏幕上真实显示的文字，拿不准就先 read_screen 确认。",
+            parameters = ToolParametersSchema(
+                properties = mapOf(
+                    "text" to ToolParamSchema("string", "要点击的元素文字，需与屏幕上显示的文字一致"),
+                ),
+                required = listOf("text"),
+            ),
+        )),
+        ApiTool(function = ApiFunction(
+            name = "go_back",
+            description = "在手机上执行系统返回（相当于按返回键）",
+            parameters = ToolParametersSchema(),
+        )),
+        ApiTool(function = ApiFunction(
+            name = "go_home",
+            description = "回到手机桌面（相当于按 Home 键）",
+            parameters = ToolParametersSchema(),
+        )),
     )
 
     /** 只读工具：不改任何状态。「变更前确认」模式下这些直接放行，其余工具都要先弹窗问用户 */
-    val readOnlyTools = setOf("read_file", "get_current_time")
+    val readOnlyTools = setOf("read_file", "read_screen", "get_current_time")
 
     private val gson = Gson()
 
@@ -141,6 +166,10 @@ object ToolExecutor {
             "write_file" -> context?.let { writeFile(it, args) } ?: "缺少 Android 环境（Context），无法执行 write_file"
             "open_browser" -> context?.let { openBrowser(it, args) } ?: "缺少 Android 环境（Context），无法执行 open_browser"
             "get_current_time" -> currentTime()
+            "read_screen" -> AccessibilityBridge.readScreen()
+            "tap_ui" -> tapUi(args)
+            "go_back" -> AccessibilityBridge.goBack()
+            "go_home" -> AccessibilityBridge.goHome()
             else -> "未知工具：$name"
         }
     } catch (e: Exception) {
@@ -226,6 +255,14 @@ object ToolExecutor {
         } catch (_: ActivityNotFoundException) {
             "这台设备上没有浏览器可以打开 $url"
         }
+    }
+
+    /** 点按工具的参数校验：只收文字，不收坐标——模型只能点它读得到的东西 */
+    private fun tapUi(args: JsonObject): String {
+        val text = args.get("text")?.takeIf { !it.isJsonNull }?.asString?.trim()
+            ?: return "参数缺失：text（要点击的元素文字）"
+        if (text.isEmpty()) return "text 不能为空"
+        return AccessibilityBridge.tapByText(text)
     }
 
     /** 模型不知道“现在”是几点——相对时间（明早8点）必须先问手机 */
