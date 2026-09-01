@@ -1,5 +1,5 @@
 <resources>
     <string name="app_name">DeepChat</string>
     <string name="accessibility_service_label">DeepChat 屏幕助手</string>
-    <string name="accessibility_service_desc">供 DeepChat 内的 AI 助手读取当前屏幕内容并模拟点按，用于聊天式操作手机。仅在本机运行，不上传任何屏幕内容。</string>
+    <string name="accessibility_service_desc">供 DeepChat 内的 AI 助手读取当前屏幕内容并模拟点按，用于聊天式操作手机。屏幕内容仅用于当前对话；若使用云端模型，会作为对话内容发送给你所配置的服务商。</string>
 </resources>

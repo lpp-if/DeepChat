@@ -20,6 +20,7 @@ import com.example.deepchat.data.ToolExecutor
 import com.example.deepchat.data.ToolRegistry
 import com.example.deepchat.data.TokenUsage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 import java.io.IOException
 import java.net.ConnectException
@@ -442,13 +444,16 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
                         _uiState.update { s -> s.copy(statusText = "正在调用 ${tc.name}") }
                         val t0 = System.currentTimeMillis()
                         val result = try {
-                            ToolExecutor.execute(app, tc.name, tc.arguments)
+                            // 工具里有读屏树遍历、文件 IO 这类耗时操作，放 IO 线程跑，别卡主线程（ANR）
+                            withContext(Dispatchers.IO) { ToolExecutor.execute(app, tc.name, tc.arguments) }
                         } catch (e: Exception) {
                             "执行失败：${e.message ?: e.javaClass.simpleName}"
                         }
                         val toolMs = System.currentTimeMillis() - t0
-                        val isError = result.startsWith("执行失败") || result.startsWith("未知工具") ||
-                            result.startsWith("这台设备") || result.startsWith("参数")
+                        val isError = listOf(
+                            "执行失败", "未知工具", "这台设备", "参数",
+                            "无障碍服务未开启", "屏幕上没找到", "当前读不到", "点击手势派发失败", "text 不能为空",
+                        ).any { result.startsWith(it) }
                         _uiState.update { s ->
                             s.copy(
                                 messages = s.messages + ChatMessage(
@@ -457,7 +462,9 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
                                     text = "",
                                     toolName = tc.name,
                                     toolArgs = tc.arguments,
-                                    toolResult = result,
+                                    // 只截断进历史的这份（下一轮要喂给模型）；实时轨迹仍显示全文
+                                    toolResult = if (result.length > 2500)
+                                        result.take(2500) + "\n…（工具结果过长已截断）" else result,
                                     durationMs = toolMs,
                                     isError = isError,
                                     createdAt = System.currentTimeMillis(),

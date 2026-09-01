@@ -30,6 +30,11 @@ class DeepChatAccessibilityService : AccessibilityService() {
         return super.onUnbind(intent)
     }
 
+    override fun onDestroy() {
+        AccessibilityBridge.bind(null)   // 服务被系统异常回收时也把桥拆掉，防 isReady 误报
+        super.onDestroy()
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit  // 不需要监听事件流
 
     override fun onInterrupt() = Unit

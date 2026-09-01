@@ -1,6 +1,5 @@
 package com.example.deepchat.data
 
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -32,6 +31,6 @@ class PhoneControlToolsTest {
     @Test
     fun `tap_ui 缺参数返回中文提示`() {
         val out = ToolExecutor.execute(null, "tap_ui", "{}")
-        assertTrue(out.contains("text"))
+        assertTrue(out.contains("参数缺失"))
     }
 }

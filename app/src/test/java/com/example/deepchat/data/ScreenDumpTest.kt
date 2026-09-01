@@ -62,4 +62,20 @@ class ScreenDumpTest {
         assertNull(ScreenDump.findTarget(root, "不存在的东西"))
         assertNull(ScreenDump.findTarget(root, "  "))
     }
+
+    @Test
+    fun `查找目标 大小写不敏感`() {
+        val root = node(children = listOf(node(text = "Settings", clickable = true)))
+        assertEquals("Settings", ScreenDump.findTarget(root, "settings")?.text)
+    }
+
+    @Test
+    fun `查找目标 跳过 0 面积节点`() {
+        // 零面积节点的中心=左上角，点了会误点别处；唯一匹配是 0 面积时返回 null
+        val zero = node(text = "幽灵按钮", clickable = true).let {
+            it.copy(left = 10, top = 10, right = 10, bottom = 10)
+        }
+        val root = node(children = listOf(zero))
+        assertNull(ScreenDump.findTarget(root, "幽灵按钮"))
+    }
 }

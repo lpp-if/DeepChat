@@ -22,7 +22,8 @@ object AccessibilityBridge {
     fun readScreen(): String {
         val s = service ?: return NOT_READY
         val root = s.screenTree() ?: return "当前读不到屏幕内容（可能在锁屏或没有前台界面窗口）"
-        val dump = ScreenDump.summarize(root)
+        // 本地引擎上下文只有 4096 token，屏幕摘要要克制；2000 字以上就可能挤爆
+        val dump = ScreenDump.summarize(root, maxChars = 1500)
         return if (dump.isEmpty()) "屏幕上没有可读的文字元素" else dump
     }
 

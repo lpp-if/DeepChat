@@ -48,20 +48,25 @@ object ScreenDump {
     }
 
     /**
-     * 按文字找点按目标，打分制：完全匹配 +2、可点击 +2、有可见面积 +1。
-     * 得分相同取树序靠前的（一般就是视觉上靠前的）。找不到返回 null。
+     * 按文字找点按目标，打分制：完全匹配 +2、可点击 +2。
+     * 大小写不敏感（模型经常吐小写英文，"settings" 也该找到 "Settings"）。
+     * 零面积/不可见节点直接跳过——它们的中心=左上角，点了会误点别处；
+     * 可见性从"加分项"升级成"硬门槛"后，得分简化为精确+可点两项。
+     * 得分相同取树序靠前的（严格大于才替换，一般就是视觉上靠前的）。找不到返回 null。
      */
     fun findTarget(root: ScreenNode, query: String): ScreenNode? {
-        val q = query.trim()
+        val q = query.trim().lowercase()
         if (q.isEmpty()) return null
         var best: ScreenNode? = null
         var bestScore = -1
         fun walk(node: ScreenNode) {
-            val exact = node.text == q || node.desc == q
-            val hit = exact || node.text?.contains(q) == true || node.desc?.contains(q) == true
-            if (hit) {
-                val visible = node.right > node.left && node.bottom > node.top
-                val score = (if (exact) 2 else 0) + (if (node.clickable) 2 else 0) + (if (visible) 1 else 0)
+            val text = node.text?.lowercase()
+            val desc = node.desc?.lowercase()
+            val exact = text == q || desc == q
+            val hit = exact || text?.contains(q) == true || desc?.contains(q) == true
+            // 可见性是硬过滤：0 面积节点不进候选，得分里就不再给可见加分了
+            if (hit && node.right > node.left && node.bottom > node.top) {
+                val score = (if (exact) 2 else 0) + (if (node.clickable) 2 else 0)
                 if (score > bestScore) { best = node; bestScore = score }
             }
             node.children.forEach(::walk)
