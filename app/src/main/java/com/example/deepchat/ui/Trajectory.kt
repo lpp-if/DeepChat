@@ -179,6 +179,13 @@ fun metricsLine(m: SessionMetrics): String? {
     return parts.joinToString("  |  ")
 }
 
+/** 手机底栏的摘要版：只放放得下的关键项，全量点统计栏弹窗看 */
+fun metricsShortLine(m: SessionMetrics): String {
+    val parts = mutableListOf("${m.rounds} 轮 · ${m.steps} 步", "LLM ${formatDuration(m.llmMs)}")
+    m.tokensPerSec?.let { parts += "${it.toInt()} tok/s" }
+    return parts.joinToString(" · ")
+}
+
 /** 毫秒 → 人话：900ms / 4.8s / 8m25s */
 fun formatDuration(ms: Long?): String {
     if (ms == null) return "—"

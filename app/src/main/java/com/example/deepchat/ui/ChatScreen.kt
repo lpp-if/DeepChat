@@ -10,6 +10,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -36,6 +37,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -55,6 +57,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
@@ -84,10 +87,18 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,10 +106,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.deepchat.data.AGENT_SYSTEM_PROMPT
 import com.example.deepchat.data.ChatMessage
 import com.example.deepchat.data.ChatSession
+import com.example.deepchat.data.ContextUsage
+import com.example.deepchat.data.LlamaEngine
+import com.example.deepchat.data.Presets
 import com.example.deepchat.data.ProviderConfig
 import com.example.deepchat.data.Role
+import com.example.deepchat.data.ToolRegistry
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -1044,6 +1060,23 @@ private fun BottomArea(
         }
 
         val provider = state.providers.getOrNull(state.selectedIndex)
+        // 上下文占用估算：口径和真正发给引擎的内容一致——本地人设常驻、云端纯对话不带 system，
+        // 工具说明书只在智能体模式算，消息和请求一样只取最近 20 条
+        val contextUsage = remember(state.messages, state.selectedIndex, state.agentMode) {
+            provider?.let { p ->
+                val local = p.id == Presets.LOCAL_ONDEVICE.id
+                ContextUsage.compute(
+                    systemPrompt = when {
+                        local -> LlamaEngine.SYSTEM_LINE
+                        state.agentMode -> AGENT_SYSTEM_PROMPT
+                        else -> ""
+                    },
+                    toolsJson = if (state.agentMode) ToolRegistry.specsJson() else "",
+                    messages = state.messages.takeLast(20),
+                    windowTokens = p.contextWindow,
+                )
+            }
+        }
         InputCard(
             isStreaming = state.isLoading,
             enabled = state.ready,
@@ -1054,18 +1087,21 @@ private fun BottomArea(
             showThinking = provider?.id == "glm" || provider?.id == "mimo",
             thinkingMode = provider?.thinkingMode,
             onThinkingMode = onThinkingMode,
+            contextUsage = contextUsage,
             onOpenSettings = onOpenSettings,
             onSend = onSend,
             onStop = onStop,
         )
 
-        // 统计栏（DSH："N 轮 · M 步 | LLM … | 首 token …"）
-        val metricsLine = remember(state.messages) { metricsLine(computeMetrics(state.messages)) }
-        if (metricsLine != null) {
+        // 统计栏：DSH 的一整行在手机上放不下，这里只显示摘要，点开弹窗看全量
+        val metrics = remember(state.messages) { computeMetrics(state.messages) }
+        if (metrics.rounds > 0 || metrics.steps > 0) {
+            var showStats by remember { mutableStateOf(false) }
             Text(
-                metricsLine,
+                metricsShortLine(metrics),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clickable(onClick = { showStats = true })
                     .padding(top = 6.dp, bottom = 4.dp),
                 fontSize = 11.sp,
                 color = DshLabelTertiary,
@@ -1073,6 +1109,9 @@ private fun BottomArea(
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
             )
+            if (showStats) {
+                SessionStatsDialog(metrics, onDismiss = { showStats = false })
+            }
         } else {
             Spacer(modifier = Modifier.height(8.dp))
         }
@@ -1102,6 +1141,152 @@ private fun StatusRow(text: String) {
     )
 }
 
+/** 上下文占用小圆环（DSH：发送键旁的圆圈）。填充比例 = 估算占用，快满时变黄、顶满变红 */
+@Composable
+private fun ContextRing(usage: ContextUsage.Breakdown) {
+    var menu by remember { mutableStateOf(false) }
+    val ringColor = when {
+        usage.usedFraction >= 0.95f -> Color(0xFFFF3B30)
+        usage.usedFraction >= 0.80f -> DshAmber
+        else -> MaterialTheme.colorScheme.primary
+    }
+    Box {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clickable(onClick = { menu = true }),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.size(15.dp)) {
+                val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                drawCircle(color = DshLabelTertiary.copy(alpha = 0.30f), style = stroke)
+                if (usage.usedFraction > 0f) {
+                    drawArc(
+                        color = ringColor,
+                        startAngle = -90f,
+                        sweepAngle = 360f * usage.usedFraction,
+                        useCenter = false,
+                        style = stroke,
+                    )
+                }
+            }
+        }
+        DropdownMenu(
+            expanded = menu,
+            onDismissRequest = { menu = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(modifier = Modifier.width(248.dp).padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "上下文占用",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        "${(usage.usedFraction * 100).toInt()}%",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ringColor,
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        "${ContextUsage.formatTokens(usage.totalTokens)} / " +
+                            ContextUsage.formatTokens(usage.windowTokens, approximate = false),
+                        fontSize = 12.sp,
+                        color = DshLabelTertiary,
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                LinearProgressIndicator(
+                    progress = { usage.usedFraction },
+                    modifier = Modifier.fillMaxWidth().height(4.dp),
+                    color = ringColor,
+                    trackColor = DshLabelTertiary.copy(alpha = 0.20f),
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                UsageRow(Color(0xFF8E8E93), "系统提示词", usage.systemTokens)
+                UsageRow(Color(0xFFAF52DE), "工具", usage.toolsTokens)
+                UsageRow(Color(0xFF007AFF), "对话消息", usage.messagesTokens)
+            }
+        }
+    }
+}
+
+/** 上下文弹窗里的一行：彩色小方块 + 名称 + 估算值。0 占用的行直接不显示 */
+@Composable
+private fun UsageRow(dotColor: Color, label: String, tokens: Int) {
+    if (tokens <= 0) return
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(vertical = 3.dp),
+    ) {
+        Box(modifier = Modifier.size(7.dp).background(dotColor, RoundedCornerShape(2.dp)))
+        Spacer(modifier = Modifier.width(7.dp))
+        Text(label, fontSize = 12.sp, color = DshLabelTertiary)
+        Spacer(modifier = Modifier.weight(1f))
+        Text(
+            ContextUsage.formatTokens(tokens),
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
+/** 本会话统计全量（点底栏摘要弹出），六项口径与 DSH 页脚一致 */
+@Composable
+private fun SessionStatsDialog(m: SessionMetrics, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(20.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                "本会话统计",
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        },
+        text = {
+            Column {
+                StatsRow("对话轮数", "${m.rounds} 轮")
+                StatsRow("工具步数", "${m.steps} 步")
+                StatsRow("LLM 总耗时", formatDuration(m.llmMs))
+                StatsRow("工具调用耗时", formatDuration(m.toolMs))
+                StatsRow("首 token 平均", formatDuration(m.firstTokenMs))
+                StatsRow("解码速度", m.tokensPerSec?.let { "${it.toInt()} tok/s" } ?: "—")
+                StatsRow(
+                    "输入 token",
+                    if (m.inputTokens > 0) ContextUsage.formatTokens(m.inputTokens.toInt(), approximate = false) else "—",
+                )
+                StatsRow(
+                    "输出 token",
+                    if (m.outputTokens > 0) ContextUsage.formatTokens(m.outputTokens.toInt(), approximate = false) else "—",
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("好的") }
+        },
+    )
+}
+
+@Composable
+private fun StatsRow(label: String, value: String) {
+    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text(label, fontSize = 13.sp, color = DshLabelTertiary)
+        Spacer(modifier = Modifier.weight(1f))
+        Text(
+            value,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
 /** DSH 大圆角输入卡：上输入下按钮行（+ / 盾牌权限 | 模型名 / 脑icon思考档 / 发送-停止圆钮） */
 @Composable
 private fun InputCard(
@@ -1113,6 +1298,7 @@ private fun InputCard(
     showThinking: Boolean,
     thinkingMode: String?,
     onThinkingMode: (String?) -> Unit,
+    contextUsage: ContextUsage.Breakdown?,
     onOpenSettings: () -> Unit,
     onSend: (String) -> Unit,
     onStop: () -> Unit,
@@ -1143,7 +1329,19 @@ private fun InputCard(
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    // 硬件键盘（含模拟器、蓝牙键盘）的回车也走发送：软键盘的"发送"键
+                    // 走下面的 imeAction/onSend，这里是物理回车的对等路径
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type == KeyEventType.KeyUp && ev.key == Key.Enter &&
+                            text.isNotBlank() && enabled
+                        ) {
+                            onSend(text)
+                            text = ""
+                            true
+                        } else false
+                    },
                 placeholder = {
                     Text(
                         if (enabled) "给智能体发消息" else "请先配置 API Key",
@@ -1162,6 +1360,16 @@ private fun InputCard(
                 ),
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.Sentences,
+                    // 回车键 = 发送（和微信/DeepSeek App 一致）；多行内容靠粘贴进来
+                    imeAction = ImeAction.Send,
+                ),
+                keyboardActions = KeyboardActions(
+                    onSend = {
+                        if (text.isNotBlank() && enabled) {
+                            onSend(text)
+                            text = ""
+                        }
+                    },
                 ),
                 enabled = enabled,
             )
@@ -1279,6 +1487,9 @@ private fun InputCard(
                     }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
+                // 上下文占用圆环（DSH：发送键旁的圆圈，点开看三段占用）
+                contextUsage?.let { ContextRing(it) }
+                Spacer(modifier = Modifier.width(6.dp))
                 // 发送 / 停止 圆钮
                 if (isStreaming) {
                     Surface(
