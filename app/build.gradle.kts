@@ -44,7 +44,15 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8 混淆+裁剪：类名打乱、无用代码剔除。反射链路的 keep 规则见 proguard-rules.pro
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            // 本地验证直装用 debug 签名；正式上架前换正式 keystore
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
     compileOptions {

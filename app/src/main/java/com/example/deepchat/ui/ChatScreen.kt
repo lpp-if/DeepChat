@@ -142,18 +142,19 @@ fun ChatApp(vm: ChatViewModel = viewModel(), lastCrash: String? = null) {
         state.pendingApproval?.let { pa ->
             ApprovalDialog(pa, onApprove = { vm.approveTool(true) }, onReject = { vm.approveTool(false) })
         }
-        lastCrash?.let { CrashDialog(it) }
+        var crashVisible by remember { mutableStateOf(lastCrash != null) }
+        if (crashVisible) lastCrash?.let { CrashDialog(it, onDismiss = { crashVisible = false }) }
     }
 }
 
 // ==================== 崩溃对话框 ====================
 
 @Composable
-private fun CrashDialog(stackTrace: String) {
+private fun CrashDialog(stackTrace: String, onDismiss: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     AlertDialog(
-        onDismissRequest = {},
+        onDismissRequest = onDismiss,
         shape = RoundedCornerShape(20.dp),
         containerColor = MaterialTheme.colorScheme.surface,
         title = {
@@ -187,7 +188,7 @@ private fun CrashDialog(stackTrace: String) {
                     }
                     context.startActivity(android.content.Intent.createChooser(intent, "分享崩溃日志"))
                 }) { Text("分享") }
-                TextButton(onClick = {}) { Text("知道了") }
+                TextButton(onClick = onDismiss) { Text("知道了") }
             }
         },
     )
