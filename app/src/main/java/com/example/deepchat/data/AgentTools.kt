@@ -110,7 +110,15 @@ object ToolRegistry {
                 required = listOf("url"),
             ),
         )),
+        ApiTool(function = ApiFunction(
+            name = "get_current_time",
+            description = "获取手机当前的日期和时间。用户提到“现在/今天/明早/后天”等相对时间时，必须先调用它再推算。",
+            parameters = ToolParametersSchema(),
+        )),
     )
+
+    /** 只读工具：不改任何状态。「变更前确认」模式下这些直接放行，其余工具都要先弹窗问用户 */
+    val readOnlyTools = setOf("read_file", "get_current_time")
 
     private val gson = Gson()
 
@@ -123,14 +131,16 @@ object ToolExecutor {
 
     private val gson = Gson()
 
-    fun execute(context: Context, name: String, argumentsJson: String): String = try {
+    // context 可空：单元测试跑在电脑 JVM 上没有 Android 环境，只有 get_current_time 这类纯计算工具传 null 也能跑
+    fun execute(context: Context?, name: String, argumentsJson: String): String = try {
         val args = runCatching { gson.fromJson(argumentsJson, JsonObject::class.java) }.getOrNull()
             ?: return "参数不是合法 JSON：$argumentsJson"
         when (name) {
-            "set_alarm" -> setAlarm(context, args)
-            "read_file" -> readFile(context, args)
-            "write_file" -> writeFile(context, args)
-            "open_browser" -> openBrowser(context, args)
+            "set_alarm" -> context?.let { setAlarm(it, args) } ?: "缺少 Android 环境（Context），无法执行 set_alarm"
+            "read_file" -> context?.let { readFile(it, args) } ?: "缺少 Android 环境（Context），无法执行 read_file"
+            "write_file" -> context?.let { writeFile(it, args) } ?: "缺少 Android 环境（Context），无法执行 write_file"
+            "open_browser" -> context?.let { openBrowser(it, args) } ?: "缺少 Android 环境（Context），无法执行 open_browser"
+            "get_current_time" -> currentTime()
             else -> "未知工具：$name"
         }
     } catch (e: Exception) {
@@ -216,5 +226,16 @@ object ToolExecutor {
         } catch (_: ActivityNotFoundException) {
             "这台设备上没有浏览器可以打开 $url"
         }
+    }
+
+    /** 模型不知道“现在”是几点——相对时间（明早8点）必须先问手机 */
+    private fun currentTime(): String {
+        val cal = java.util.Calendar.getInstance()
+        val wd = listOf("日", "一", "二", "三", "四", "五", "六")[cal.get(java.util.Calendar.DAY_OF_WEEK) - 1]
+        return "现在是 %04d-%02d-%02d 星期%s %02d:%02d（24小时制）。相对时间请以此为准推算。".format(
+            cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH) + 1,
+            cal.get(java.util.Calendar.DAY_OF_MONTH), wd,
+            cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE),
+        )
     }
 }

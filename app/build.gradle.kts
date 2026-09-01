@@ -91,4 +91,7 @@ dependencies {
 
     // 本地存储：DataStore 存聊天记录（Kotlin 官方推荐，替代 SharedPreferences 存结构化数据）
     implementation("androidx.datastore:datastore-preferences:1.1.1")
+
+    // 单元测试：纯逻辑（工具注册表、屏幕摘要）跑在电脑 JVM 上，秒级反馈
+    testImplementation("junit:junit:4.13.2")
 }

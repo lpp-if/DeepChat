@@ -405,7 +405,7 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
                     _uiState.update { it.copy(statusText = null) }
                     var planApproved = false
                     for (tc in toolCalls) {
-                        val mutating = tc.name != "read_file"
+                        val mutating = tc.name !in ToolRegistry.readOnlyTools
                         val needAsk = when (_uiState.value.permMode) {
                             "confirm" -> mutating
                             "plan" -> !planApproved
