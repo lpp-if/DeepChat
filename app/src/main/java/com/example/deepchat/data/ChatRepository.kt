@@ -33,14 +33,9 @@ class ChatRepository(private val config: ProviderConfig) : ChatEngine {
 
     private val gson = com.google.gson.Gson()
 
-    private val okHttp = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)   // 流式回复会持续较久，读超时要放宽
-        .build()
-
     private val api = Retrofit.Builder()
         .baseUrl(normalize(config.baseUrl))
-        .client(okHttp)
+        .client(sharedOkHttp)
         .addConverterFactory(GsonConverterFactory.create())
         .build()
         .create(DeepSeekApi::class.java)
@@ -165,5 +160,11 @@ class ChatRepository(private val config: ProviderConfig) : ChatEngine {
     companion object {
         /** 云端单条工具结果的保险丝（字符）。正常结果原样进，超十万字才动刀 */
         private const val TOOL_RESULT_FUSE_CHARS = 100_000
+
+        /** 进程级共享一个 OkHttpClient：连接池/线程池只有一套，换供应商不再各建一套等 GC */
+        private val sharedOkHttp = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)   // 流式回复会持续较久，读超时要放宽
+            .build()
     }
 }

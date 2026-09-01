@@ -4,11 +4,11 @@ import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.deepchat.BuildConfig
 import com.example.deepchat.data.ChatEngine
 import com.example.deepchat.data.ChatMessage
 import com.example.deepchat.data.ChatRepository
 import com.example.deepchat.data.ChatSession
+import com.example.deepchat.data.LlamaBridge
 import com.example.deepchat.data.LlamaEngine
 import com.example.deepchat.data.ContextUsage
 import com.example.deepchat.data.Presets
@@ -83,7 +83,7 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
     private val sessionsStore = SessionsStore(app)
 
     // 占位值：真实档案在 init 里异步读（DataStore 读取是挂起函数，构造器里等不了）
-    private var providers = Presets.all(BuildConfig.DEEPSEEK_API_KEY).toMutableList()
+    private var providers = Presets.all().toMutableList()
     private var selected = 0
 
     /** 供应商 → 引擎：云端走 Retrofit，手机内嵌走 llama.cpp。槽位换实现，其余零改动 */
@@ -122,6 +122,13 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
     fun stop() {
         streamJob?.cancel()
         streamJob = null
+    }
+
+    /** 界面彻底退出（旋转屏幕不触发，返回桌面/关掉才触发）：停掉在跑的流，本地模型还给系统 */
+    override fun onCleared() {
+        streamJob?.cancel()
+        LlamaBridge.nativeFree()   // cpp 侧有判空：没加载过就是空操作
+        super.onCleared()
     }
 
     /** 新建会话：切到一张白纸。空会话不落盘——不发消息就换走，它自然消失 */
@@ -190,7 +197,7 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
     init {
         // 装货：设置（供应商+选中项）先读、会话后读——欢迎语依赖当前供应商，顺序不能反
         viewModelScope.launch {
-            providers = store.load(BuildConfig.DEEPSEEK_API_KEY)
+            providers = store.load()
             selected = store.selectedIndex().coerceIn(0, providers.size - 1)
             repo = buildEngine(current())
 

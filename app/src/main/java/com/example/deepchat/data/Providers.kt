@@ -95,8 +95,8 @@ object Presets {
         contextWindow = LlamaEngine.N_CTX,
     )
 
-    fun all(defaultDeepSeekKey: String): List<ProviderConfig> = listOf(
-        DEEPSEEK.copy(apiKey = defaultDeepSeekKey),
+    fun all(): List<ProviderConfig> = listOf(
+        DEEPSEEK,
         GLM,
         MIMO,
         CUSTOM,

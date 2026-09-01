@@ -31,7 +31,7 @@ class SettingsStore(private val context: Context) {
         context.getSharedPreferences("deepchat_settings", Context.MODE_PRIVATE)
 
     /** 读供应商档案；首次启动初始化预置清单 + 从旧 SharedPreferences 导入（如有） */
-    suspend fun load(defaultKey: String): MutableList<ProviderConfig> {
+    suspend fun load(): MutableList<ProviderConfig> {
         var json = context.settingsDataStore.data.first()[KEY_PROVIDERS]
 
         // 一次性迁移：DataStore 还没写过、旧容器里有货 → 整体搬过来
@@ -47,7 +47,7 @@ class SettingsStore(private val context: Context) {
         }
 
         if (json == null) {
-            val init = Presets.all(defaultKey)
+            val init = Presets.all()
             save(init)
             return init.toMutableList()
         }
@@ -55,11 +55,11 @@ class SettingsStore(private val context: Context) {
         val type = object : TypeToken<MutableList<ProviderConfig>>() {}.type
         val stored = runCatching { gson.fromJson<MutableList<ProviderConfig>>(json, type) }
             .getOrDefault(mutableListOf())
-        if (stored.isEmpty()) return Presets.all(defaultKey).toMutableList()
+        if (stored.isEmpty()) return Presets.all().toMutableList()
 
         // 迁移：Gson 反序列化不走 Kotlin 默认值，老存档里没有 contextWindow 字段会被补成 0。
         // 按 id 从预设把窗口大小补回来（只在内存里修，下次设置变更时自然落盘）
-        val presets = Presets.all(defaultKey)
+        val presets = Presets.all()
         stored.replaceAll { p ->
             if (p.contextWindow <= 0) {
                 p.copy(contextWindow = presets.firstOrNull { it.id == p.id }?.contextWindow ?: 128_000)
@@ -68,7 +68,7 @@ class SettingsStore(private val context: Context) {
 
         // 迁移：老版本存档里没有后来新增的预设（如"本地模型"），补到末尾。
         // 只追加、不动老条目和顺序，selectedIndex 存的是下标，乱动会指错人。
-        val missing = Presets.all(defaultKey).filter { p -> stored.none { it.id == p.id } }
+        val missing = Presets.all().filter { p -> stored.none { it.id == p.id } }
         if (missing.isNotEmpty()) {
             stored.addAll(missing)
             save(stored)

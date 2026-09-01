@@ -407,9 +407,13 @@ private fun DialogTab(state: ChatUiState, modifier: Modifier = Modifier) {
     val lastText = state.messages.lastOrNull()?.text
     val expandedThinking = remember { mutableStateMapOf<Long, Boolean>() }
 
-    // 消息变化时自动滚到底部（流式输出逐字跟随）
+    // 流式输出时跟随滚动；用户往上翻了就让位（随便看历史不被拽回），滚回底部附近自动恢复。
+    // 判据用 firstVisibleItemIndex（"谁在视口顶"，跟随状态下稳定等于最后一条），
+    // 不能用 canScrollForward——内容一生长它就闪变 true，跟随会中途停摆
     LaunchedEffect(state.messages.size, lastText) {
-        if (state.messages.isNotEmpty()) {
+        if (state.messages.isNotEmpty() &&
+            listState.firstVisibleItemIndex >= state.messages.size - 2
+        ) {
             kotlinx.coroutines.delay(50)
             listState.scrollToItem(state.messages.size - 1)
         }
@@ -611,8 +615,11 @@ private fun TrajectoryTab(state: ChatUiState, modifier: Modifier = Modifier) {
     val lastText = (trajectory.lastOrNull() as? TrajectoryItem.Think)?.text
         ?: (trajectory.lastOrNull() as? TrajectoryItem.Answer)?.text ?: ""
 
+    // 跟随策略同对话 Tab：用户翻上去看历史就不拽人
     LaunchedEffect(trajectory.size, lastText.length) {
-        if (trajectory.isNotEmpty()) {
+        if (trajectory.isNotEmpty() &&
+            listState.firstVisibleItemIndex >= trajectory.size - 2
+        ) {
             kotlinx.coroutines.delay(50)
             listState.scrollToItem(trajectory.size - 1)
         }

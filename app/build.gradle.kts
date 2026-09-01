@@ -1,16 +1,9 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-import java.util.Properties
 
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
-}
-
-// local.properties 是"本机私密配置"文件，已被 .gitignore 排除，不会上传 GitHub
-val localProps = Properties().apply {
-    val f = rootProject.file("local.properties")
-    if (f.exists()) f.inputStream().use { load(it) }
 }
 
 android {
@@ -36,12 +29,9 @@ android {
             }
         }
 
-        // API Key 从 local.properties 编译时注入 BuildConfig：打包进 App，但绝不进 Git
-        buildConfigField(
-            "String",
-            "DEEPSEEK_API_KEY",
-            "\"${localProps.getProperty("DEEPSEEK_API_KEY", "")}\""
-        )
+        // App 出厂零 Key：不往包里埋任何密钥（拆包也拿不到）。钥匙只有一条路——
+        // 用户在设置里手输，存本机 SharedPreferences。上生产环境再进一步：
+        // App 只连自己的后端代理，由服务器保管 Key 调大模型接口
     }
 
     // JNI/C++ 层：cpp/CMakeLists.txt 负责编 llama.cpp 和我们的桥
@@ -94,4 +84,7 @@ dependencies {
 
     // JVM 单元测试：纯逻辑（估算/格式化）不起模拟器就能验
     testImplementation("junit:junit:4.13.2")
+
+    // 泄漏哨兵：只在调试包生效，泄漏发生时自动抓堆转弹通知；发布包零开销
+    debugImplementation("com.squareup.leakcanary:leakcanary-android:2.14")
 }
