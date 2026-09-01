@@ -122,10 +122,19 @@ data class SessionMetrics(
     val firstTokenMs: Long? = null,
     val inputTokens: Long = 0,
     val outputTokens: Long = 0,
+    val cacheHitTokens: Long = 0,
+    val cacheMissTokens: Long = 0,
 ) {
     /** 解码速度：输出 token 数 / LLM 总耗时。没数据时为 null */
     val tokensPerSec: Double?
         get() = if (outputTokens > 0 && llmMs > 0) outputTokens * 1000.0 / llmMs else null
+
+    /** 提示词缓存命中率 0..1（成本优化的直接依据）。平台没报缓存账单时为 null */
+    val cacheRate: Double?
+        get() {
+            val total = cacheHitTokens + cacheMissTokens
+            return if (total > 0) cacheHitTokens.toDouble() / total else null
+        }
 }
 
 fun computeMetrics(messages: List<ChatMessage>): SessionMetrics {
@@ -137,6 +146,8 @@ fun computeMetrics(messages: List<ChatMessage>): SessionMetrics {
     var ttftN = 0
     var input = 0L
     var output = 0L
+    var cacheHit = 0L
+    var cacheMiss = 0L
     for (m in messages) {
         when (m.role) {
             Role.TOOL -> {
@@ -147,7 +158,11 @@ fun computeMetrics(messages: List<ChatMessage>): SessionMetrics {
                 rounds++
                 llmMs += m.durationMs ?: 0L
                 m.firstTokenMs?.let { ttftSum += it; ttftN++ }
-                m.usage?.let { input += it.inputTokens; output += it.outputTokens }
+                m.usage?.let {
+                    input += it.inputTokens; output += it.outputTokens
+                    cacheHit += (it.cacheHitTokens ?: 0)
+                    cacheMiss += (it.cacheMissTokens ?: 0)
+                }
             }
             else -> Unit
         }
@@ -160,6 +175,8 @@ fun computeMetrics(messages: List<ChatMessage>): SessionMetrics {
         firstTokenMs = if (ttftN > 0) ttftSum / ttftN else null,
         inputTokens = input,
         outputTokens = output,
+        cacheHitTokens = cacheHit,
+        cacheMissTokens = cacheMiss,
     )
 }
 
@@ -173,6 +190,7 @@ fun metricsLine(m: SessionMetrics): String? {
         val tps = m.tokensPerSec
         parts += "首 token 平均 ${formatDuration(it)}${tps?.let { t -> " · ${t.toInt()} tok/s" } ?: ""}"
     }
+    m.cacheRate?.let { parts += "缓存命中 ${fmtRate(it)}" }
     if (m.inputTokens > 0 || m.outputTokens > 0) {
         parts += "输入 ${m.inputTokens} tok · 输出 ${m.outputTokens} tok"
     }
@@ -183,8 +201,12 @@ fun metricsLine(m: SessionMetrics): String? {
 fun metricsShortLine(m: SessionMetrics): String {
     val parts = mutableListOf("${m.rounds} 轮 · ${m.steps} 步", "LLM ${formatDuration(m.llmMs)}")
     m.tokensPerSec?.let { parts += "${it.toInt()} tok/s" }
+    m.cacheRate?.let { parts += "缓存 ${fmtRate(it)}" }
     return parts.joinToString(" · ")
 }
+
+/** 命中率 → "96%"（向下取整，跟 DSH 页脚口径一致） */
+private fun fmtRate(rate: Double): String = "${(rate * 100).toInt()}%"
 
 /** 毫秒 → 人话：900ms / 4.8s / 8m25s */
 fun formatDuration(ms: Long?): String {

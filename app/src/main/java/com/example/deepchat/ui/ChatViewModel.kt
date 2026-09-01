@@ -10,6 +10,7 @@ import com.example.deepchat.data.ChatMessage
 import com.example.deepchat.data.ChatRepository
 import com.example.deepchat.data.ChatSession
 import com.example.deepchat.data.LlamaEngine
+import com.example.deepchat.data.ContextUsage
 import com.example.deepchat.data.Presets
 import com.example.deepchat.data.ProviderConfig
 import com.example.deepchat.data.Role
@@ -270,9 +271,20 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
 
     /** 设置页切换当前供应商：下一条消息就走新家（先改内存立即生效，落盘异步） */
     fun selectProvider(index: Int) {
+        if (index == selected) return   // 点的就是现任，别折腾
         selected = index
         viewModelScope.launch { store.setSelected(index) }
-        rebuildIfNeeded(index)
+        // 换供应商必须重建引擎：旧实现只在"选的还是当前"时才重建，导致
+        // 界面标签换成新供应商、请求却仍发给旧家（标签与实际发到哪对不上）
+        repo = buildEngine(current())
+        _uiState.update {
+            it.copy(
+                ready = repo.ready,
+                providerLabel = current().label,
+                providers = providers.toList(),
+                selectedIndex = index,
+            )
+        }
     }
 
     private fun rebuildIfNeeded(changed: Int) {
@@ -336,10 +348,14 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
                     var firstTokenAt: Long? = null
                     val roundStart = System.currentTimeMillis()
 
-                    // 只带当前会话最近 20 条历史（含 TOOL 记录），避免请求体越来越大。
                     // 纯对话模式（盾牌关闭）不带工具说明书：模型不会收到点菜能力
                     val tools = if (_uiState.value.agentMode) ToolRegistry.specs else emptyList()
-                    repo.streamChat(_uiState.value.messages.takeLast(20), tools).collect { ev ->
+                    // 历史按 token 预算取而不是"最近 N 条"：预算内一条不丢，请求前缀稳定，
+                    // DeepSeek 的提示词缓存才命中（滑动窗口每轮丢消息=每轮全价重算）。本地 4K 窗口预算收紧
+                    val cfg = current()
+                    val historyBudget = if (cfg.id == Presets.LOCAL_ONDEVICE.id) 2048 else cfg.contextWindow / 2
+                    val history = ContextUsage.historyWithinBudget(_uiState.value.messages, historyBudget)
+                    repo.streamChat(history, tools).collect { ev ->
                         when (ev) {
                             is StreamEvent.Thinking -> {
                                 if (firstTokenAt == null) firstTokenAt = System.currentTimeMillis()

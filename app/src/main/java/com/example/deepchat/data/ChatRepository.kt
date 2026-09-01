@@ -113,10 +113,17 @@ class ChatRepository(private val config: ProviderConfig) : ChatEngine {
             }
             // 一轮的 token 账单最后结：没拿到（部分平台不发）就发 null，界面按"未知"处理
             emit(StreamEvent.RoundStats(usage?.let {
+                // 缓存命中：DeepSeek 给专用字段；OpenAI 系平台只有 cached_tokens，
+                // 未命中 = prompt 总量减命中（缓存的意义就是把 prompt 分成"便宜的命中的+全价的未命中的"）
+                val hit = it.prompt_cache_hit_tokens ?: it.prompt_tokens_details?.cached_tokens
+                val miss = it.prompt_cache_miss_tokens
+                    ?: hit?.let { h -> it.prompt_tokens?.let { p -> p - h } }
                 TokenUsage(
                     inputTokens = it.prompt_tokens ?: 0,
                     outputTokens = it.completion_tokens ?: 0,
                     thinkingTokens = it.completion_tokens_details?.reasoning_tokens ?: 0,
+                    cacheHitTokens = hit,
+                    cacheMissTokens = miss,
                 )
             }))
         }
@@ -142,10 +149,21 @@ class ChatRepository(private val config: ProviderConfig) : ChatEngine {
                             function = ApiToolCallFunction(m.toolName ?: "", m.toolArgs ?: "{}"),
                         )),
                     )
-                    out += ApiMessage(role = "tool", content = m.toolResult ?: "", tool_call_id = callId)
+                    out += ApiMessage(
+                        role = "tool",
+                        // 云端长上下文不截断（模型要看全貌，前缀稳定也喂缓存）；
+                        // 只留一根保险丝：单条结果大得离谱时首尾保留，防手滑拖垮请求
+                        content = ContextClip.headTail(m.toolResult ?: "", TOOL_RESULT_FUSE_CHARS),
+                        tool_call_id = callId,
+                    )
                 }
             }
         }
         return out
+    }
+
+    companion object {
+        /** 云端单条工具结果的保险丝（字符）。正常结果原样进，超十万字才动刀 */
+        private const val TOOL_RESULT_FUSE_CHARS = 100_000
     }
 }

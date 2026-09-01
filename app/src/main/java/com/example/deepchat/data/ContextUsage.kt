@@ -60,6 +60,28 @@ object ContextUsage {
     )
 
     /**
+     * 按 token 预算从最新往回取历史。
+     *
+     * 为什么不用"最近 N 条"：滑动窗口每轮丢一条最老消息，请求前缀每轮都变，
+     * DeepSeek 这类提示词缓存永远打不中（成本直接翻十倍）。按预算取，
+     * 预算内一条不丢——前缀稳定，缓存命中；只有会话真超预算才从最老一端丢。
+     * 最新一条永远保留：代理必须看得到当前指令。
+     */
+    fun historyWithinBudget(messages: List<ChatMessage>, maxTokens: Int): List<ChatMessage> {
+        if (messages.isEmpty()) return messages
+        var used = 0
+        var start = messages.size
+        while (start > 0) {
+            val m = messages[start - 1]
+            val cost = estimateTokens(m.text + (m.toolResult ?: ""))
+            if (used + cost > maxTokens && start < messages.size) break
+            used += cost
+            start--
+        }
+        return messages.subList(start, messages.size).toList()
+    }
+
+    /**
      * token 数 → 人话："980" "~1.6K" "~58.7K" "~118K" "~6.4M"。
      * approximate=true 加 ~ 前缀（估算值）；真实账单（usage）传 false。
      */

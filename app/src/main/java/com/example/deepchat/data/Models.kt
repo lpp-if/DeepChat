@@ -31,6 +31,9 @@ data class TokenUsage(
     val inputTokens: Int = 0,
     val outputTokens: Int = 0,
     val thinkingTokens: Int = 0,
+    /** 提示词缓存命中/未命中 token（DeepSeek 账单专有）。null = 平台没报，界面就不显示缓存项 */
+    val cacheHitTokens: Int? = null,
+    val cacheMissTokens: Int? = null,
 )
 
 enum class Role { USER, ASSISTANT, TOOL }
@@ -114,6 +117,11 @@ data class ApiUsage(
     val prompt_tokens: Int? = null,
     val completion_tokens: Int? = null,
     val completion_tokens_details: CompletionDetails? = null,
+    val prompt_tokens_details: PromptDetails? = null,
+    // DeepSeek 专有的缓存账单；OpenAI 系平台只在 prompt_tokens_details 里给 cached_tokens
+    val prompt_cache_hit_tokens: Int? = null,
+    val prompt_cache_miss_tokens: Int? = null,
 ) {
     data class CompletionDetails(val reasoning_tokens: Int? = null)
+    data class PromptDetails(val cached_tokens: Int? = null)
 }

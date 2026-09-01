@@ -208,10 +208,12 @@ class LlamaEngine(private val context: Context) : ChatEngine {
                     append("<|im_start|>user\n").append(m.text).append("<|im_end|>\n")
                 Role.ASSISTANT ->
                     append("<|im_start|>assistant\n").append(m.text).append("<|im_end|>\n")
-                // Qwen 官方模板：工具结果以 user 身份、包在 <tool_response> 里回喂
+                // Qwen 官方模板：工具结果以 user 身份、包在 <tool_response> 里回喂。
+                // 本地 4K 窗口金贵：单条结果超预算就首尾保留（云端仓库不在此限，见 ContextClip 注释）
                 Role.TOOL ->
                     append("<|im_start|>user\n<tool_response>\n")
-                        .append(m.toolName).append(" → ").append(m.toolResult)
+                        .append(m.toolName).append(" → ")
+                        .append(ContextClip.headTail(m.toolResult ?: "", LOCAL_TOOL_RESULT_CHARS))
                         .append("\n</tool_response><|im_end|>\n")
             }
         }
@@ -242,6 +244,9 @@ class LlamaEngine(private val context: Context) : ChatEngine {
         /** 本地版人设（云端对应 ChatRepository.AGENT_SYSTEM_PROMPT）。抽成常量：上下文占用估算也要算它 */
         const val SYSTEM_LINE = "你是 DeepChat 的内置助手，用中文简洁回答。"
         const val N_CTX = 4096            // 上下文窗口；KV 缓存约百来 MB。Providers 的圆环分母也用它
+
+        /** 本地单条工具结果的提示词预算（字符）。系统+说明书+20 条历史+生成都要从 4K 里分 */
+        private const val LOCAL_TOOL_RESULT_CHARS = 1200
         private const val MIN_MODEL_BYTES = 100L * 1024 * 1024   // 少于 100MB 视为没推到位
         private const val TOOL_OPEN = "<tool_call>"
         private const val TOOL_CLOSE = "</tool_call>"

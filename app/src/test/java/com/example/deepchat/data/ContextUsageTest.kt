@@ -89,4 +89,41 @@ class ContextUsageTest {
         assertEquals("118K", ContextUsage.formatTokens(118_000, approximate = false))
         assertEquals("980", ContextUsage.formatTokens(980, approximate = false))
     }
+
+    /* ---------- historyWithinBudget：预算内一条不丢（保缓存前缀），超预算从最老端丢 ---------- */
+
+    private fun userMsg(text: String) = ChatMessage(id = 0L, role = Role.USER, text = text)
+
+    @Test
+    fun `预算够时装下全部历史`() {
+        val all = listOf(userMsg("一"), userMsg("二"), userMsg("三"))
+        assertEquals(all, ContextUsage.historyWithinBudget(all, 100))
+    }
+
+    @Test
+    fun `超预算时丢最老的一条`() {
+        val all = listOf(userMsg("最老"), userMsg("中间"), userMsg("最新"))
+        val kept = ContextUsage.historyWithinBudget(all, 5)
+        assertEquals(listOf("中间", "最新"), kept.map { it.text })
+    }
+
+    @Test
+    fun `最新一条永远保留哪怕自己就超预算`() {
+        val big = userMsg("甲".repeat(100))
+        val kept = ContextUsage.historyWithinBudget(listOf(userMsg("旧"), big), 10)
+        assertEquals(listOf(big), kept)
+    }
+
+    @Test
+    fun `空历史安全`() {
+        assertEquals(0, ContextUsage.historyWithinBudget(emptyList(), 100).size)
+    }
+
+    @Test
+    fun `工具消息的结果正文也计入预算`() {
+        val toolMsg = ChatMessage(id = 1L, role = Role.TOOL, text = "", toolResult = "字".repeat(20))
+        val kept = ContextUsage.historyWithinBudget(listOf(userMsg("旧"), toolMsg, userMsg("新")), 21)
+        // 工具结果 20 tok + "新" 1 tok = 21 恰好装下；再加"旧"就超 → 丢最老的"旧"
+        assertEquals(listOf(toolMsg, userMsg("新")), kept)
+    }
 }

@@ -1258,6 +1258,12 @@ private fun SessionStatsDialog(m: SessionMetrics, onDismiss: () -> Unit) {
                 StatsRow("首 token 平均", formatDuration(m.firstTokenMs))
                 StatsRow("解码速度", m.tokensPerSec?.let { "${it.toInt()} tok/s" } ?: "—")
                 StatsRow(
+                    "缓存命中",
+                    m.cacheRate?.let {
+                        "${(it * 100).toInt()}% · 命中 ${ContextUsage.formatTokens(m.cacheHitTokens.toInt(), approximate = false)}"
+                    } ?: "—",
+                )
+                StatsRow(
                     "输入 token",
                     if (m.inputTokens > 0) ContextUsage.formatTokens(m.inputTokens.toInt(), approximate = false) else "—",
                 )
