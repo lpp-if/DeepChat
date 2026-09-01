@@ -194,7 +194,7 @@ class LlamaEngine(private val context: Context) : ChatEngine {
     private fun threads() = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
 
     private fun buildPrompt(history: List<ChatMessage>, tools: List<ApiTool>): String = buildString {
-        append("<|im_start|>system\n你是 DeepChat 的内置助手，用中文简洁回答。")
+        append("<|im_start|>system\n$SYSTEM_LINE")
         if (tools.isNotEmpty()) {
             append("\n\n你可以调用以下工具（JSON 规格）：\n")
             append(ToolRegistry.specsJson())
@@ -238,7 +238,10 @@ class LlamaEngine(private val context: Context) : ChatEngine {
 
     companion object {
         const val MODEL_NAME = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
-        private const val N_CTX = 4096            // 上下文窗口；KV 缓存约百来 MB
+
+        /** 本地版人设（云端对应 ChatRepository.AGENT_SYSTEM_PROMPT）。抽成常量：上下文占用估算也要算它 */
+        const val SYSTEM_LINE = "你是 DeepChat 的内置助手，用中文简洁回答。"
+        const val N_CTX = 4096            // 上下文窗口；KV 缓存约百来 MB。Providers 的圆环分母也用它
         private const val MIN_MODEL_BYTES = 100L * 1024 * 1024   // 少于 100MB 视为没推到位
         private const val TOOL_OPEN = "<tool_call>"
         private const val TOOL_CLOSE = "</tool_call>"

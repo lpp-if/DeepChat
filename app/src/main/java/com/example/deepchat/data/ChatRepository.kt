@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
 private const val TAG = "DeepChat"
 
 /** 带工具时的系统人设：把"必须动手、别光说"讲清楚，各家大模型都更稳 */
-private const val AGENT_SYSTEM_PROMPT =
+const val AGENT_SYSTEM_PROMPT =
     "你是手机上的 AI 助手 DeepChat。你可以调用提供的工具直接在手机上执行操作。" +
         "用户请求设闹钟、读写文件等操作时，必须调用对应工具而不是只口头描述；" +
         "工具结果返回后，用一句简短的中文向用户确认。"

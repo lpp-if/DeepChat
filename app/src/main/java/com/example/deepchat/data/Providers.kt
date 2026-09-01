@@ -19,6 +19,8 @@ data class ProviderConfig(
     val model: String,
     val apiKey: String = "",
     val thinkingMode: String? = null,
+    /** 上下文窗口（token），输入卡旁的上下文占用圆环用。只是展示估算的分母，不参与请求 */
+    val contextWindow: Int = 128_000,
 ) {
     /** 归一后的思考档位（低/高/最高）。兼容旧值：on→high、off→low；null 跟随平台默认 */
     val effectiveThinking: String?
@@ -57,6 +59,7 @@ object Presets {
         label = "小米 MiMo",
         baseUrl = "https://token-plan-cn.xiaomimimo.com/v1/",
         model = "mimo-v2.5-pro",
+        contextWindow = 1_000_000,   // MiMo 官方标称 1M 上下文
     )
     val CUSTOM = ProviderConfig(
         id = "custom",
@@ -76,6 +79,7 @@ object Presets {
         baseUrl = "http://127.0.0.1:11434/v1/",
         model = "qwen2.5:1.5b",
         apiKey = "local",
+        contextWindow = 8192,   // Ollama 默认窗口偏小；模型自定义了 num_ctx 时这里偏保守
     )
 
     /**
@@ -88,6 +92,7 @@ object Presets {
         baseUrl = "local",
         model = "qwen2.5-1.5b-instruct-q4_k_m.gguf",
         apiKey = "local",
+        contextWindow = LlamaEngine.N_CTX,
     )
 
     fun all(defaultDeepSeekKey: String): List<ProviderConfig> = listOf(
